@@ -50,6 +50,15 @@ export interface AuditIntent {
   receiptPayloadHash: string | null;
   receiptDeduped: boolean | null;
   receiptUrl: string | null;
+  /**
+   * The payee guard. What this payee had already received inside the guard
+   * window when the policy decided, and whether the guard capped the amount
+   * on its own (--auto-cap). Absent on lines written before the guard; null
+   * when the guard is off or the proposal never reached a Kyro read.
+   */
+  payeeWindowPaidUsdc?: number | null;
+  payeeWindowHours?: number | null;
+  autoCapped?: boolean;
 }
 
 export interface AuditResult {
@@ -136,6 +145,15 @@ export interface AuditLog {
    * the single case where this demo has hard evidence USDC moved.
    */
   confirmedLivePayments(): Promise<ConfirmedPayment[]>;
+  /**
+   * USDC sent to one payee by live runs inside the window ending at now,
+   * for the payee guard. Each attempt counts once: a live proceed intent,
+   * deduplicated by idempotency key so a key reused across runs is one
+   * payment, and dropped only when a result or a resolution says it failed.
+   * An attempt that ended unknown still counts, because it may have paid.
+   * Dry-run entries never count, nothing moved.
+   */
+  livePaidTo(to: string, now: Date, windowMs: number): Promise<number>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -346,6 +364,36 @@ export function createAuditLog(path: string): AuditLog {
         if (entry.outcome === "confirmed" || entry.outcome === "failed") settled.add(entry.idempotencyKey);
       }
       return [...open.entries()].filter(([key]) => !settled.has(key)).map(([, attempt]) => attempt);
+    },
+    async livePaidTo(to, now, windowMs) {
+      const floor = now.getTime() - windowMs;
+      const entries = await readEntries(path);
+      const byKey = new Map<string, number>();
+      const failed = new Set<string>();
+      let unkeyedMicro = 0;
+      for (const entry of entries) {
+        if (entry.mode !== "live" || !sameAddress(entry.to, to)) continue;
+        if (entry.type === "intent") {
+          if (entry.action !== "proceed" || typeof entry.approvedUsdc !== "number") continue;
+          const at = Date.parse(entry.at);
+          if (!Number.isFinite(at) || at < floor || at > now.getTime()) continue;
+          const micro = Math.round(entry.approvedUsdc * 1_000_000);
+          if (typeof entry.idempotencyKey === "string" && entry.idempotencyKey !== "") {
+            if (!byKey.has(entry.idempotencyKey)) byKey.set(entry.idempotencyKey, micro);
+          } else {
+            unkeyedMicro += micro;
+          }
+          continue;
+        }
+        if (typeof entry.idempotencyKey !== "string" || entry.idempotencyKey === "") continue;
+        if (entry.type === "result" && entry.state === "failed") failed.add(entry.idempotencyKey);
+        if (entry.type === "resolution" && entry.outcome === "failed") failed.add(entry.idempotencyKey);
+      }
+      let totalMicro = unkeyedMicro;
+      for (const [key, micro] of byKey) {
+        if (!failed.has(key)) totalMicro += micro;
+      }
+      return totalMicro / 1_000_000;
     },
     async confirmedLivePayments() {
       const entries = await readEntries(path);

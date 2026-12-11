@@ -294,6 +294,9 @@ Held (a human may approve a capped amount with `--interactive`):
 - the answer is a baseline, `freshness.cacheStatus` other than `cached`,
   so there is no committed evidence behind it
 - the amount is above Kyro's advisory limit
+- with the payee guard on (the default), what this payee already received in
+  the guard window plus this amount is above Kyro's advisory limit, see
+  [Payee guard](#payee-guard)
 - the amount is above `MAX_USDC_PER_TRANSFER` (default 5)
 - the amount would take the run past `MAX_USDC_PER_RUN` (default 10)
 - an identical payment (same recipient, same amount) went through the gate
@@ -302,11 +305,67 @@ Held (a human may approve a capped amount with `--interactive`):
 
 Refuse beats hold beats proceed. Every triggered condition is printed, not
 only the winning one. The capped alternative offered on a hold is the smallest
-of the requested amount, the advisory limit, the per-transfer cap and what is
-left of the run budget.
+of the requested amount, the advisory limit, the per-transfer cap, what is
+left of the run budget and, with the payee guard on, what is left of the
+advisory limit for that payee in the window.
 
 The operator caps live in the agent because Circle spending policies are
 mainnet only.
+
+## Payee guard
+
+Kyro's advisory limit says how much to send one counterparty. Without the
+guard the gate checks it against each payment alone, so an agent can stay
+under it by splitting one large payment into many small ones. Circle agent
+wallet spending policies (mainnet only) can cap each transfer and the total
+per day, week or month, and keep fixed recipient allow and block lists, but
+they set no amount per payee from evidence. The guard does that in the
+agent, before the executor.
+
+It adds up what each payee already received inside a rolling window (24 hours
+by default) and applies the advisory limit to that total:
+
+- live payments come from the audit log: every live proceed intent, counted
+  once per idempotency key, dropped only when a result or a `resume` says it
+  failed; an attempt that ended `unknown` still counts, because it may have
+  paid
+- in dry-run, the proceeds earlier in the same run count too, so the split is
+  visible without paying anything
+- a payment that takes the payee past the limit is held with
+  `OVER_PAYEE_WINDOW_LIMIT`; the capped alternative is what is left of the
+  limit for that payee, and none is offered once it is used up
+- a first payment above the limit keeps the `OVER_ADVISORY_LIMIT` hold it
+  always had
+
+`--payee-window <hours>` or `AGENT_GATE_PAYEE_WINDOW_HOURS` sets the window
+(0 turns the guard off, at most 720). With the guard off the policy decides
+exactly as it did before the guard existed.
+
+`--auto-cap` or `AGENT_GATE_AUTO_CAP=1` pays a hold at its capped amount
+without a human, but only when every condition behind the hold is a limit:
+`OVER_ADVISORY_LIMIT`, `OVER_PAYEE_WINDOW_LIMIT`, `OVER_TRANSFER_CAP` or
+`RUN_BUDGET_EXCEEDED`. A caution verdict, a baseline answer, a duplicate, an
+already confirmed payment or a receipt problem always waits. Auto-cap is off
+by default; the rest of the request is not paid and is not retried.
+
+Watch it in dry-run with a task file that sends the same payee several small
+payments of different amounts, for example 0.6, 0.7, 0.8 and 0.9 USDC to a
+payee whose advisory limit is 2: the first two proceed and the last two are
+held with 0.7 USDC offered as the capped amount. Identical amounts within 10
+minutes were already held as `DUPLICATE_RECENT`; the guard catches the split
+that varies the amount.
+
+### Console reporting
+
+`AGENT_GATE_REPORT=1` with `KYRO_API_KEY` set to a key from the Kyro Console
+sends every outcome of a run to the Console Guard page once the run has
+ended: allowed, capped, held or refused, with the amounts, the verdict, the
+advisory limit, what the payee already received in the window and the
+conditions. Each outcome is one keyed request with a 5 second timeout. A
+report that fails is counted on the `console` line and never changes a
+decision or a payment. Reporting is off by default, refused with
+`--simulate` and the key is never printed. The Console shows these rows as
+the agent's own report; they do not feed Kyro scores or decisions.
 
 ## Decision receipts
 
@@ -353,7 +412,10 @@ gitignored) once its action is final: the request, the verdict and advisory
 limit, freshness, the decision model version, the action, every condition,
 whether a human approved, for a live proceed the idempotency key and, when
 a receipt was minted, its id, payload hash, deduped flag and share URL
-(`null` otherwise). Every executor call appends a `result` line with the
+(`null` otherwise), and for the payee guard what the payee had already
+received in the window (`payeeWindowPaidUsdc`, `payeeWindowHours`, `null`
+when the guard is off) and whether the guard auto-capped the amount
+(`autoCapped`). Every executor call appends a `result` line with the
 argv and, in live mode, the state (`submitted`, `failed` or `unknown`), the
 transaction hash, the Circle transaction id, the error code and the key.
 Dry-run results never count as payments for the duplicate guard, because
@@ -389,11 +451,12 @@ src/planners/scripted.ts task file loader and validation
 src/kyro.ts              decision read and receipt creation through @kyrodev/sdk, throttle, failure mapping, simulations
 src/policy.ts            pre-screen, decision, capped alternative (pure)
 src/circle.ts            Circle CLI argv builder, the dry-run executor, the live executor and its output reader
-src/audit.ts             JSONL audit log, the duplicate-guard reader and unresolved-attempt discovery
+src/audit.ts             JSONL audit log, the duplicate-guard and payee-guard readers and unresolved-attempt discovery
 src/reconcile.ts         reads one transaction listing into confirmed, failed or unknown (pure)
 src/resume.ts            the resume command: discover, list once, record a resolution per attempt
 src/gate.ts              the loop that ties them together
 src/render.ts            terminal output
+src/report.ts            optional Console reporting of each outcome, after the run (off by default)
 tests/                   node:test, run with pnpm test here or pnpm run verify at the root
 tests/fixtures/          recorded Circle CLI answers, redacted
 ```

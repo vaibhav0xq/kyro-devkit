@@ -34,7 +34,8 @@ import { ConfigError, USAGE, loadDotEnv, parseFlags, resolveConfig } from "./con
 import { GateInterruptedError, runGate } from "./gate";
 import { KYRO_BASE_URL, createKyroGateway } from "./kyro";
 import { TaskFileError, loadTaskList, plan } from "./planners/scripted";
-import { renderHeader, renderSummary } from "./render";
+import { renderHeader, renderReport, renderSummary } from "./render";
+import { reportOutcomes } from "./report";
 import { runResume } from "./resume";
 import { CHAIN } from "./types";
 
@@ -135,6 +136,7 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
     simulate: config.simulate,
     interactive: prompt !== undefined,
     receipts: config.receipts,
+    guard: { windowHours: config.payeeWindowHours, autoCap: config.autoCap, report: config.report !== undefined },
     ...(config.mode === "live" ? { circle: { bin: config.circleBin, timeoutMs: config.circleTimeoutMs } } : {}),
   });
 
@@ -149,6 +151,7 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
       ? createCircleCliExecutor({ bin: config.circleBin, timeoutMs: config.circleTimeoutMs })
       : createDryRunExecutor();
 
+  const runId = newRunId();
   const run = await runGate(
     {
       kyro,
@@ -160,10 +163,12 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
       caps: config.caps,
       mode: config.mode,
       receipts: config.receipts,
-      runId: newRunId(),
+      runId,
       circleBin: config.circleBin,
       circleTimeoutMs: config.circleTimeoutMs,
       ...(config.agentWallet !== undefined ? { agentWallet: config.agentWallet } : {}),
+      payeeWindowMs: Math.round(config.payeeWindowHours * 3_600_000),
+      autoCap: config.autoCap,
     },
     proposals,
   );
@@ -182,6 +187,17 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
     mode: config.mode,
     auditPath: displayPath(config.auditLogPath),
   });
+
+  // Reporting runs after every decision and every payment of the run, so it
+  // cannot change either. A report that fails is only counted.
+  if (config.report !== undefined) {
+    const reported = await reportOutcomes(
+      run.outcomes,
+      { runId, mode: config.mode, payeeWindowHours: config.payeeWindowHours, occurredAt: new Date() },
+      { apiKey: config.report.apiKey, baseUrl: KYRO_BASE_URL },
+    );
+    renderReport(out, reported);
+  }
 
   if (run.unknown > 0) return 4;
   return run.failed > 0 ? 1 : 0;

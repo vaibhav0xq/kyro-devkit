@@ -95,6 +95,7 @@ export type ConditionCode =
   | "RUN_BUDGET_EXCEEDED"
   | "DUPLICATE_RECENT"
   | "PAYMENT_ALREADY_CONFIRMED"
+  | "OVER_PAYEE_WINDOW_LIMIT"
   | "RECEIPT_MISMATCH"
   | "RECEIPT_UNAVAILABLE";
 
@@ -156,13 +157,33 @@ export interface PolicyInput {
   agentWallet?: string;
   /** Recipients the task list allows. Planners that let a model pick recipients must pass this. */
   allowedRecipients?: ReadonlySet<string>;
+  /**
+   * The payee guard: what this payee already received inside the rolling
+   * window. When set, the advisory limit is applied to everything sent to the
+   * payee in the window, not to this payment alone, so splitting one large
+   * payment into many small ones is held. Undefined turns the guard off and
+   * the policy decides exactly as it did before the guard existed.
+   */
+  payeeWindow?: PayeeWindow;
+}
+
+/** What one payee already received inside the guard's rolling window. */
+export interface PayeeWindow {
+  /** Length of the window, in milliseconds. */
+  windowMs: number;
+  /** USDC already sent or approved to this payee inside the window. */
+  paidUsdc: number;
 }
 
 export interface PolicyDecision {
   action: Action;
   /** Every triggered condition, not only the winning one. */
   conditions: Condition[];
-  /** Offered to a human on a hold: min(requested, advisory limit, per-transfer cap, remaining run budget). */
+  /**
+   * Offered to a human on a hold: min(requested, advisory limit, per-transfer
+   * cap, remaining run budget, and with the payee guard on, what is left of
+   * the advisory limit for this payee in the window).
+   */
   cappedAmountUsdc?: number;
 }
 
