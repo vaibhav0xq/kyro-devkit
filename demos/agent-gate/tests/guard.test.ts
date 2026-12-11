@@ -322,6 +322,8 @@ describe("guard: the gate", () => {
     assert.deepEqual(run.outcomes.map((o) => o.autoCapped), [false, true]);
     assert.equal(h.executor.calls[1]?.amountUsdc, 0.5);
     assert.match(h.out.text(), /auto-capped to 0\.5 USDC/);
+    assert.match(h.out.text(), /capped alternative 0\.5 USDC, paid without asking because auto-cap is on/);
+    assert.doesNotMatch(h.out.text(), /would need a human/);
     const intents = await intentsAt(h.auditPath);
     assert.equal(intents[1]?.autoCapped, true);
     assert.equal(intents[1]?.approvedUsdc, 0.5);

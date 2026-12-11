@@ -163,7 +163,7 @@ export function renderAssessment(out: Out, assessment: Assessment): void {
   }
 }
 
-export function renderPolicy(out: Out, policy: PolicyDecision, interactive: boolean): void {
+export function renderPolicy(out: Out, policy: PolicyDecision, interactive: boolean, autoCapped = false): void {
   out(row("policy", policy.action));
   if (policy.conditions.length === 0) {
     out(cont("allow verdict on committed evidence, amount within the advisory limit and the operator caps"));
@@ -174,6 +174,8 @@ export function renderPolicy(out: Out, policy: PolicyDecision, interactive: bool
   if (policy.action === "hold") {
     if (policy.cappedAmountUsdc === undefined) {
       out(cont("no capped alternative is available (run budget or payee limit used up)"));
+    } else if (autoCapped) {
+      out(cont(`capped alternative ${usdc(policy.cappedAmountUsdc)}, paid without asking because auto-cap is on`));
     } else if (interactive) {
       out(cont(`capped alternative ${usdc(policy.cappedAmountUsdc)}, asking a human`));
     } else {
