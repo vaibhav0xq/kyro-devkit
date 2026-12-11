@@ -6,6 +6,7 @@
 import { readFile } from "node:fs/promises";
 import type { Proposal } from "../types";
 import { CHAIN } from "../types";
+import { isAgentId } from "../erc8004";
 
 export interface TaskList {
   chain: string;
@@ -48,6 +49,17 @@ export function parseTaskList(raw: unknown, source: string): TaskList {
     if (entry.memo !== undefined && typeof entry.memo !== "string") {
       throw new TaskFileError(`${where}.memo must be a string when present`);
     }
+    let agentId: string | undefined;
+    if (entry.agentId !== undefined) {
+      const raw =
+        typeof entry.agentId === "number" && Number.isSafeInteger(entry.agentId)
+          ? String(entry.agentId)
+          : entry.agentId;
+      if (typeof raw !== "string" || !isAgentId(raw.trim())) {
+        throw new TaskFileError(`${where}.agentId must be an ERC-8004 agent id: a whole number of 0 or more, as a number or a string`);
+      }
+      agentId = raw.trim();
+    }
     const proposal: Proposal = {
       invoiceId: entry.id,
       to: entry.to.trim(),
@@ -55,6 +67,7 @@ export function parseTaskList(raw: unknown, source: string): TaskList {
       chain,
     };
     if (typeof entry.memo === "string") proposal.memo = entry.memo;
+    if (agentId !== undefined) proposal.agentId = agentId;
     return proposal;
   });
   return { chain, invoices };

@@ -18,6 +18,8 @@ import type {
   SimulationKind,
 } from "./types";
 import { ARCSCAN_BASE_URL, buildReconcileArgv, formatCommand } from "./circle";
+import { REGISTRY_NETWORK_INFO } from "./erc8004";
+import type { AgentCheck, RegistryNetwork } from "./erc8004";
 import { DUPLICATE_WINDOW_MS } from "./policy";
 import type { ReconcileOutcome, UnresolvedAttempt } from "./reconcile";
 
@@ -56,6 +58,8 @@ export interface HeaderInfo {
   circle?: { bin: string; timeoutMs: number };
   /** Payee guard settings. Absent leaves the header as it was before the guard. */
   guard?: { windowHours: number; autoCap: boolean; report?: boolean };
+  /** ERC-8004 agent check. Absent when it is off, which leaves the header as it was. */
+  agents?: { network: RegistryNetwork; rpcUrl: string; reviewers: number };
 }
 
 export function renderHeader(out: Out, info: HeaderInfo): void {
@@ -74,6 +78,15 @@ export function renderHeader(out: Out, info: HeaderInfo): void {
           : `off (payee window 0)${autoCap}`,
       ),
     );
+  }
+  if (info.agents !== undefined) {
+    const network = REGISTRY_NETWORK_INFO[info.agents.network];
+    const reviewers =
+      info.agents.reviewers > 0
+        ? `reviews from ${info.agents.reviewers} trusted reviewer${info.agents.reviewers === 1 ? "" : "s"}`
+        : "no reviewers set, reviews not read (ERC8004_REVIEWERS)";
+    out(row("agents", `ERC-8004 registry on ${network.label}, read only, ${reviewers}`));
+    out(cont(`${info.agents.rpcUrl}, registries checked onchain before the first read`));
   }
   if (info.circle !== undefined) {
     out(
@@ -188,6 +201,46 @@ export function renderPolicy(out: Out, policy: PolicyDecision, interactive: bool
 export function renderPayeeWindow(out: Out, payeeWindow: PayeeWindow): void {
   const hours = Number((payeeWindow.windowMs / 3_600_000).toFixed(2));
   out(cont(`payee guard: ${usdc(payeeWindow.paidUsdc)} already sent to this payee in the last ${hours} h`));
+}
+
+/** What the ERC-8004 agent check read for this payee. Its holds are printed by the policy. */
+export function renderAgentCheck(out: Out, check: AgentCheck): void {
+  const network = REGISTRY_NETWORK_INFO[check.network].label;
+  if (check.agentId === undefined) {
+    if (check.agentsOwned !== undefined) {
+      const owned = check.agentsOwned === "0" ? "no registered agent" : check.agentsOwned === "1" ? "1 registered agent" : `${check.agentsOwned} registered agents`;
+      out(row("agent", `no agent id on this invoice; the payee owns ${owned} on ${network}`));
+    } else {
+      out(row("agent", `no agent id on this invoice; registry not readable (${check.failure ?? "no answer"})`));
+    }
+    return;
+  }
+  const head = `agent ${check.agentId} on ${network}`;
+  switch (check.payee) {
+    case "agent-wallet":
+      out(row("agent", `${head}: the payee is its payment wallet`));
+      break;
+    case "owner":
+      out(row("agent", `${head}: the payee is its owner`));
+      break;
+    case "not-linked":
+      out(row("agent", `${head}: the payee is not its wallet or owner`));
+      break;
+    case "not-registered":
+      out(row("agent", `${head}: not registered`));
+      return;
+    default:
+      out(row("agent", `${head}: registry not readable (${check.failure ?? "no answer"})`));
+      return;
+  }
+  if (check.reviews !== undefined) {
+    const count = check.reviews.count === 1 ? "1 review" : `${check.reviews.count} reviews`;
+    out(cont(`${count} from your trusted reviewers, summary value ${check.reviews.value}`));
+  } else if (check.reviewers === 0) {
+    out(cont("reviews not read, no trusted reviewers set"));
+  } else {
+    out(cont(check.failure ?? "reviews not readable"));
+  }
 }
 
 /** The guard paid a limit-only hold at its capped amount, without a human. */

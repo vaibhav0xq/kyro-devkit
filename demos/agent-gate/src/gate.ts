@@ -27,9 +27,11 @@
  */
 import { randomUUID } from "node:crypto";
 import type { AuditLog } from "./audit";
+import type { AgentCheck, AgentRegistry } from "./erc8004";
 import type { KyroGateway } from "./kyro";
 import { DUPLICATE_WINDOW_MS, decide, normaliseAddress, prescreen, toMicroUsdc } from "./policy";
 import {
+  renderAgentCheck,
   renderAssessment,
   renderAutoCap,
   renderPayeeWindow,
@@ -90,6 +92,12 @@ export interface GateDeps {
    * Off unless set. Never turns a refuse or any other hold into a payment.
    */
   autoCap?: boolean;
+  /**
+   * Optional ERC-8004 agent check, read only. Asked once per proposal that
+   * got a usable Kyro answer; its holds join the policy. Undefined turns it
+   * off and the gate decides exactly as it did before.
+   */
+  agentRegistry?: AgentRegistry;
 }
 
 /** Holds that only say "too much". The capped amount answers every one of them. */
@@ -126,6 +134,8 @@ export interface GateOutcome {
   /** Raised by the receipt step when it changed the action; the policy's own conditions stay in `policy`. */
   receiptCondition: Condition | undefined;
   execution: ExecutionResult | undefined;
+  /** What the ERC-8004 agent check read; undefined when it is off or was not reached. */
+  agentCheck?: AgentCheck;
 }
 
 export interface GateRun {
@@ -260,6 +270,13 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
         payeeWindow = { windowMs, paidUsdc: paidMicro / 1_000_000 };
       }
 
+      // ERC-8004 agent check: only for a proposal with a usable Kyro answer,
+      // since anything else is refused before it could matter.
+      let agentCheck: AgentCheck | undefined;
+      if (deps.agentRegistry !== undefined && assessment?.ok === true) {
+        agentCheck = await deps.agentRegistry.check(normaliseAddress(proposal.to), proposal.agentId);
+        renderAgentCheck(deps.out, agentCheck);
+      }
 
       const policy = decide({
         proposal,
@@ -271,6 +288,7 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
         now,
         ...screenContext,
         ...(payeeWindow !== undefined ? { payeeWindow } : {}),
+        ...(agentCheck?.condition !== undefined ? { agentConditions: [agentCheck.condition] } : {}),
       });
 
       const autoCapped = deps.autoCap === true && canAutoCap(policy);
@@ -376,6 +394,23 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
         payeeWindowPaidUsdc: payeeWindow?.paidUsdc ?? null,
         payeeWindowHours: payeeWindow !== undefined ? payeeWindow.windowMs / 3_600_000 : null,
         autoCapped,
+        ...(deps.agentRegistry !== undefined
+          ? {
+              agentCheck:
+                agentCheck === undefined
+                  ? null
+                  : {
+                      network: agentCheck.network,
+                      agentId: agentCheck.agentId ?? null,
+                      payee: agentCheck.payee ?? null,
+                      agentsOwned: agentCheck.agentsOwned ?? null,
+                      reviewCount: agentCheck.reviews?.count ?? null,
+                      reviewValue: agentCheck.reviews?.value ?? null,
+                      reviewers: agentCheck.reviewers,
+                      failure: agentCheck.failure ?? null,
+                    },
+            }
+          : {}),
       });
 
       let execution: ExecutionResult | undefined;
@@ -431,6 +466,7 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
         receipt,
         receiptCondition: receiptIssue,
         execution,
+        ...(agentCheck !== undefined ? { agentCheck } : {}),
       });
     }
   } catch (error) {

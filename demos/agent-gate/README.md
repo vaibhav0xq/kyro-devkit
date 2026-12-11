@@ -367,6 +367,59 @@ decision or a payment. Reporting is off by default, refused with
 `--simulate` and the key is never printed. The Console shows these rows as
 the agent's own report; they do not feed Kyro scores or decisions.
 
+## ERC-8004 agent check
+
+Optional and off by default. `--erc8004 testnet` or `--erc8004 mainnet` (or
+`AGENT_GATE_ERC8004`) reads the ERC-8004 identity and reputation registries
+on Arc for each payee that got a usable Kyro answer. It is read only: plain
+`eth_call` requests, no keys, no signing and no transactions. The network
+named here is only where the registries are read; payments stay on
+ARC-TESTNET.
+
+| Network | Chain id | Identity registry | Reputation registry |
+| --- | --- | --- | --- |
+| Arc Testnet | 5042002 | `0x8004A818BFB912233c491871b3d84c89A494BD9e` | `0x8004B663056A597Dffe9eCcC1965A193B7388713` |
+| Arc Mainnet | 5042 | `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432` | `0x8004BAa17C55a88189AE136b182e5fdA19dE9b63` |
+
+The addresses and chain ids are the ones the Arc docs list. Before the first
+read of a run the gate checks them onchain once: the RPC must report the
+expected chain id, the identity registry address must hold code and the
+reputation registry must point at it. If that fails nothing the registry
+says is used for the rest of the run.
+
+An invoice can name the agent it pays with an `agentId` (a whole number, as
+a JSON number or string):
+
+```json
+{ "id": "inv-004", "to": "0x...", "amountUsdc": 2, "agentId": 42 }
+```
+
+- the payee is the agent's payment wallet (`getAgentWallet`) or its owner
+  (`ownerOf`): nothing is added
+- the payee is neither: held with `AGENT_PAYEE_MISMATCH`
+- the agent id is not registered: held with `AGENT_NOT_REGISTERED`
+- the registry cannot be read or failed the startup check: held with
+  `AGENT_REGISTRY_UNAVAILABLE`
+
+These are holds, so a human can still approve the capped amount with
+`--interactive`, and auto-cap never pays them. A Kyro block stays a refuse.
+
+Without an `agentId` the gate only prints how many registered agents the
+payee owns (`balanceOf`) and never holds for it.
+
+`ERC8004_REVIEWERS` takes a comma separated list of reviewer addresses you
+trust (at most 50). With it the gate prints the agent's review count and
+summary value from those reviewers only (`getSummary` with empty tags).
+Without it reviews are not read, because a summary over every reviewer can
+be filled by anyone. The ERC-8004 spec does not say whether the summary value
+is an average or a sum, so it is printed as the registry returns it and
+never changes a decision.
+
+`ERC8004_RPC_URL` points the reads at another https RPC; the default is the
+Arc RPC for the chosen network (`https://rpc.testnet.arc.io` or
+`https://rpc.mainnet.arc.io`). What was read goes on the intent line as
+`agentCheck`.
+
 ## Decision receipts
 
 A receipt is Kyro's immutable record of one decision state: verdict,
@@ -414,8 +467,9 @@ whether a human approved, for a live proceed the idempotency key and, when
 a receipt was minted, its id, payload hash, deduped flag and share URL
 (`null` otherwise), and for the payee guard what the payee had already
 received in the window (`payeeWindowPaidUsdc`, `payeeWindowHours`, `null`
-when the guard is off) and whether the guard auto-capped the amount
-(`autoCapped`). Every executor call appends a `result` line with the
+when the guard is off), whether the guard auto-capped the amount
+(`autoCapped`) and, with the ERC-8004 check on, what it read (`agentCheck`,
+absent when the check is off). Every executor call appends a `result` line with the
 argv and, in live mode, the state (`submitted`, `failed` or `unknown`), the
 transaction hash, the Circle transaction id, the error code and the key.
 Dry-run results never count as payments for the duplicate guard, because
@@ -457,6 +511,7 @@ src/resume.ts            the resume command: discover, list once, record a resol
 src/gate.ts              the loop that ties them together
 src/render.ts            terminal output
 src/report.ts            optional Console reporting of each outcome, after the run (off by default)
+src/erc8004.ts           optional ERC-8004 agent check: read-only registry calls over JSON-RPC (off by default)
 tests/                   node:test, run with pnpm test here or pnpm run verify at the root
 tests/fixtures/          recorded Circle CLI answers, redacted
 ```
@@ -476,4 +531,6 @@ shell script that records its argv and answers like the CLI, including one
 that overruns `CIRCLE_TIMEOUT_MS`. The Windows path runs on every OS through
 a recording spawn: the cmd.exe line for a `.cmd` shim, the direct spawn for
 everything else, the refused characters and the `EINVAL` hint, without
-starting a process. No test reaches Circle or Arc.
+starting a process. The ERC-8004 check runs against a fake Arc RPC that
+answers the registry calls from a state object. No test reaches Circle or
+Arc.

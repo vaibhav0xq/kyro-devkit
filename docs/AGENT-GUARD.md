@@ -29,6 +29,7 @@ pnpm agent-gate                                # dry-run, guard on with a 24 hou
 pnpm agent-gate -- --payee-window 72           # a 72 hour window
 pnpm agent-gate -- --payee-window 0            # guard off
 pnpm agent-gate -- --auto-cap                  # pay limit-only holds at the capped amount
+pnpm agent-gate -- --erc8004 testnet           # also read the ERC-8004 agent registries
 ```
 
 The same settings work as environment variables:
@@ -40,6 +41,16 @@ Off by default. With `--auto-cap` a hold caused only by limits proceeds at
 the capped amount without a human, and the rest of the request is not paid.
 A caution verdict, a baseline answer, a duplicate or a receipt problem
 always waits.
+
+## ERC-8004 agent check
+
+Off by default. `--erc8004 testnet` or `--erc8004 mainnet` reads the ERC-8004
+agent registries on Arc, read only with no keys. An invoice that names an
+`agentId` is held when the payee is not that agent's wallet or owner, the
+agent is not registered or the registry cannot be read. Reviews are only
+read from reviewers you list in `ERC8004_REVIEWERS` and never change a
+decision. Details are in the
+[agent gate README](../demos/agent-gate/README.md#erc-8004-agent-check).
 
 ## See it in the Console
 
