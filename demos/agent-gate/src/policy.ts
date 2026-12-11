@@ -308,6 +308,12 @@ export function decide(input: PolicyInput): PolicyDecision {
     });
   }
 
+  // The optional ERC-8004 agent check: a payee that does not belong to the
+  // agent named on the invoice, an agent that is not registered or a registry
+  // that could not be read. Each is a hold, and none is a limit, so auto-cap
+  // never pays one.
+  if (input.agentConditions !== undefined) conditions.push(...input.agentConditions);
+
   const action = resolveAction(conditions);
   if (action !== "hold") {
     return { action, conditions };

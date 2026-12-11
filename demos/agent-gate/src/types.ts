@@ -21,6 +21,8 @@ export interface Proposal {
   amountUsdc: number;
   memo?: string;
   chain: string;
+  /** ERC-8004 agent id the payee should belong to, as a decimal string. Only read by the agent check. */
+  agentId?: string;
 }
 
 /** Why a Kyro read produced no usable verdict. Every one of these fails closed. */
@@ -97,12 +99,17 @@ export type ConditionCode =
   | "PAYMENT_ALREADY_CONFIRMED"
   | "OVER_PAYEE_WINDOW_LIMIT"
   | "RECEIPT_MISMATCH"
-  | "RECEIPT_UNAVAILABLE";
+  | "RECEIPT_UNAVAILABLE"
+  | "AGENT_PAYEE_MISMATCH"
+  | "AGENT_NOT_REGISTERED"
+  | "AGENT_REGISTRY_UNAVAILABLE";
 
 /**
- * A triggered condition. The policy raises all but the last two; the gate
- * raises RECEIPT_MISMATCH and RECEIPT_UNAVAILABLE after the policy said
- * proceed, when the receipt step turns that proceed into a hold or a refuse.
+ * A triggered condition. The policy raises most of them; the gate raises
+ * RECEIPT_MISMATCH and RECEIPT_UNAVAILABLE after the policy said proceed,
+ * when the receipt step turns that proceed into a hold or a refuse. The
+ * AGENT_ codes come from the optional ERC-8004 agent check and reach the
+ * policy through PolicyInput.agentConditions.
  */
 export interface Condition {
   code: ConditionCode;
@@ -165,6 +172,11 @@ export interface PolicyInput {
    * the policy decides exactly as it did before the guard existed.
    */
   payeeWindow?: PayeeWindow;
+  /**
+   * Holds raised by the optional ERC-8004 agent check. Only applied once the
+   * proposal passed the pre-screen and got a usable Kyro answer.
+   */
+  agentConditions?: readonly Condition[];
 }
 
 /** What one payee already received inside the guard's rolling window. */

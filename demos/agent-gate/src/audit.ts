@@ -59,6 +59,22 @@ export interface AuditIntent {
   payeeWindowPaidUsdc?: number | null;
   payeeWindowHours?: number | null;
   autoCapped?: boolean;
+  /**
+   * The optional ERC-8004 agent check, read only. Absent when the check is
+   * off; null when it is on but the proposal never got a usable Kyro answer.
+   */
+  agentCheck?: AuditAgentCheck | null;
+}
+
+export interface AuditAgentCheck {
+  network: "testnet" | "mainnet";
+  agentId: string | null;
+  payee: "agent-wallet" | "owner" | "not-linked" | "not-registered" | null;
+  agentsOwned: string | null;
+  reviewCount: number | null;
+  reviewValue: string | null;
+  reviewers: number;
+  failure: string | null;
 }
 
 export interface AuditResult {

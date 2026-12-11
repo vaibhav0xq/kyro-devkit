@@ -7,6 +7,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Caps, Mode, ReceiptsSetting, SimulationKind } from "./types";
+import { MAX_REVIEWERS, REGISTRY_NETWORKS, REGISTRY_NETWORK_INFO } from "./erc8004";
+import type { RegistryNetwork } from "./erc8004";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -60,6 +62,15 @@ export interface Flags {
   payeeWindow?: string;
   /** Present only when --auto-cap was given. */
   autoCap?: boolean;
+  erc8004?: string;
+}
+
+/** The optional ERC-8004 agent check. Undefined when it is off. */
+export interface AgentCheckConfig {
+  network: RegistryNetwork;
+  rpcUrl: string;
+  /** Lower-case reviewer addresses whose reviews are summed up; empty means reviews are not read. */
+  reviewers: string[];
 }
 
 export interface Config {
@@ -88,6 +99,8 @@ export interface Config {
    * API key from KYRO_API_KEY, which is sent as a bearer token and never printed.
    */
   report: { apiKey: string } | undefined;
+  /** ERC-8004 agent check, read only. Off unless --erc8004 or AGENT_GATE_ERC8004 names a network. */
+  erc8004: AgentCheckConfig | undefined;
 }
 
 export const USAGE = `Usage: pnpm agent-gate [-- [command] flags]
@@ -116,15 +129,21 @@ Flags:
                         window, so one large payment split into small ones is held
   --auto-cap            on a hold caused only by limits, pay the capped amount without a human
                         (off by default; any other hold still waits)
+  --erc8004 <network>   off (default) | testnet | mainnet: read the ERC-8004 agent registries on Arc for each
+                        payee, read only with no keys. An invoice with an agentId is held when the payee is not
+                        that agent's wallet or owner, the agent is not registered or the registry cannot be read.
+                        The registry network is separate from the payment chain, which stays ARC-TESTNET
   --help                this text
 
 Environment (a .env file next to this package is read, existing variables win):
   AGENT_GATE_MODE, AGENT_WALLET_ADDRESS, CIRCLE_BIN, CIRCLE_TIMEOUT_MS, MAX_USDC_PER_TRANSFER,
   MAX_USDC_PER_RUN, KYRO_TIMEOUT_MS, KYRO_MIN_INTERVAL_MS, AGENT_GATE_RECEIPTS, AGENT_GATE_INTERACTIVE,
   AGENT_GATE_AUDIT_LOG, AGENT_GATE_PAYEE_WINDOW_HOURS, AGENT_GATE_AUTO_CAP,
-  AGENT_GATE_REPORT with KYRO_API_KEY (send each outcome to the Kyro Console Guard page; off by default)`;
+  AGENT_GATE_REPORT with KYRO_API_KEY (send each outcome to the Kyro Console Guard page; off by default),
+  AGENT_GATE_ERC8004, ERC8004_RPC_URL (https, defaults to the Arc RPC for the network),
+  ERC8004_REVIEWERS (comma separated addresses whose reviews you trust; without it reviews are not read)`;
 
-const VALUE_FLAGS = new Set(["tasks", "mode", "only", "simulate", "receipts", "payee-window"]);
+const VALUE_FLAGS = new Set(["tasks", "mode", "only", "simulate", "receipts", "payee-window", "erc8004"]);
 const BOOLEAN_FLAGS = new Set(["interactive", "help", "auto-cap"]);
 
 /** Parses process.argv.slice(2). A leading literal "--" (forwarded by pnpm) is dropped. */
@@ -175,6 +194,7 @@ export function parseFlags(argv: readonly string[]): Flags {
     if (name === "simulate") flags.simulate = value;
     if (name === "receipts") flags.receipts = value;
     if (name === "payee-window") flags.payeeWindow = value;
+    if (name === "erc8004") flags.erc8004 = value;
   }
   return flags;
 }
@@ -298,6 +318,55 @@ function resolveReport(
   return { apiKey };
 }
 
+function isRegistryNetwork(value: string): value is RegistryNetwork {
+  return (REGISTRY_NETWORKS as readonly string[]).includes(value);
+}
+
+/**
+ * --erc8004 wins over AGENT_GATE_ERC8004; both default to off. resume makes
+ * no decision, so it never reads the registries.
+ */
+function resolveAgentCheck(flags: Flags, env: NodeJS.ProcessEnv): AgentCheckConfig | undefined {
+  const fromEnv = env.AGENT_GATE_ERC8004?.trim().toLowerCase();
+  const raw = flags.erc8004 ?? (fromEnv !== undefined && fromEnv !== "" ? fromEnv : undefined);
+  const source = flags.erc8004 !== undefined ? "--erc8004" : "AGENT_GATE_ERC8004";
+  if (raw === undefined || raw === "off") return undefined;
+  if (!isRegistryNetwork(raw)) {
+    throw new ConfigError(`${source} must be off, testnet or mainnet, got ${JSON.stringify(raw)}`);
+  }
+  if (flags.command === "resume") return undefined;
+
+  const rpcRaw = env.ERC8004_RPC_URL?.trim();
+  let rpcUrl = REGISTRY_NETWORK_INFO[raw].defaultRpcUrl;
+  if (rpcRaw !== undefined && rpcRaw !== "") {
+    let parsed: URL;
+    try {
+      parsed = new URL(rpcRaw);
+    } catch {
+      throw new ConfigError("ERC8004_RPC_URL must be an https URL");
+    }
+    if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+      throw new ConfigError("ERC8004_RPC_URL must be an https URL without a user name or password");
+    }
+    rpcUrl = parsed.toString();
+  }
+
+  const reviewers: string[] = [];
+  for (const part of (env.ERC8004_REVIEWERS ?? "").split(",")) {
+    const address = part.trim();
+    if (address === "") continue;
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) {
+      throw new ConfigError(`ERC8004_REVIEWERS must hold 0x-prefixed 40-hex addresses, got ${JSON.stringify(address)}`);
+    }
+    const lower = address.toLowerCase();
+    if (!reviewers.includes(lower)) reviewers.push(lower);
+  }
+  if (reviewers.length > MAX_REVIEWERS) {
+    throw new ConfigError(`ERC8004_REVIEWERS holds ${reviewers.length} addresses, at most ${MAX_REVIEWERS} are read`);
+  }
+  return { network: raw, rpcUrl, reviewers };
+}
+
 export function resolveConfig(flags: Flags, env: NodeJS.ProcessEnv, packageDir: string): Config {
   const modeRaw = flags.mode ?? env.AGENT_GATE_MODE?.trim() ?? DEFAULTS.mode;
   if (modeRaw !== "dry-run" && modeRaw !== "live") {
@@ -370,5 +439,6 @@ export function resolveConfig(flags: Flags, env: NodeJS.ProcessEnv, packageDir: 
     payeeWindowHours: resolvePayeeWindowHours(flags, env),
     autoCap: flags.autoCap === true || readSwitch(env, "AGENT_GATE_AUTO_CAP"),
     report: resolveReport(flags, env, simulate),
+    erc8004: resolveAgentCheck(flags, env),
   };
 }

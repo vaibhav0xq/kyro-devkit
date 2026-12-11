@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import { LiveLockError, acquireLiveLock, createAuditLog, releaseLockQuietly } from "./audit";
 import { createCircleCliExecutor, createCircleCliReconciler, createDryRunExecutor } from "./circle";
 import { ConfigError, USAGE, loadDotEnv, parseFlags, resolveConfig } from "./config";
+import { createAgentRegistry } from "./erc8004";
 import { GateInterruptedError, runGate } from "./gate";
 import { KYRO_BASE_URL, createKyroGateway } from "./kyro";
 import { TaskFileError, loadTaskList, plan } from "./planners/scripted";
@@ -137,6 +138,15 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
     interactive: prompt !== undefined,
     receipts: config.receipts,
     guard: { windowHours: config.payeeWindowHours, autoCap: config.autoCap, report: config.report !== undefined },
+    ...(config.erc8004 !== undefined
+      ? {
+          agents: {
+            network: config.erc8004.network,
+            rpcUrl: config.erc8004.rpcUrl,
+            reviewers: config.erc8004.reviewers.length,
+          },
+        }
+      : {}),
     ...(config.mode === "live" ? { circle: { bin: config.circleBin, timeoutMs: config.circleTimeoutMs } } : {}),
   });
 
@@ -169,6 +179,15 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
       ...(config.agentWallet !== undefined ? { agentWallet: config.agentWallet } : {}),
       payeeWindowMs: Math.round(config.payeeWindowHours * 3_600_000),
       autoCap: config.autoCap,
+      ...(config.erc8004 !== undefined
+        ? {
+            agentRegistry: createAgentRegistry({
+              network: config.erc8004.network,
+              rpcUrl: config.erc8004.rpcUrl,
+              reviewers: config.erc8004.reviewers,
+            }),
+          }
+        : {}),
     },
     proposals,
   );
