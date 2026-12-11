@@ -201,7 +201,8 @@ export function decodeSummary(hex: string): AgentReviews {
   let value = BigInt(`0x${valueWord}`);
   if (value >= 1n << 255n) value -= 1n << 256n;
   const decimals = BigInt(`0x${decimalsWord}`);
-  if (count > BigInt(Number.MAX_SAFE_INTEGER) || decimals > 77n) {
+  // The spec allows 0 to 18 decimals.
+  if (count > BigInt(Number.MAX_SAFE_INTEGER) || decimals > 18n) {
     throw new Error("review summary answer is out of range");
   }
   return { count: Number(count), value: formatScaled(value, Number(decimals)) };

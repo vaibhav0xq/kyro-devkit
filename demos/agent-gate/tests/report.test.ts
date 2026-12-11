@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ConfigError, parseFlags, resolveConfig } from "../src/config";
 import type { GateOutcome } from "../src/gate";
-import { GUARD_EVENTS_PATH, reportOutcomes, toGuardEvent } from "../src/report";
+import type { AgentCheck } from "../src/erc8004";
+import { GUARD_EVENTS_PATH, reportOutcomes, toGuardAgentCheck, toGuardEvent } from "../src/report";
 import type { ReportContext } from "../src/report";
 import type { PolicyDecision } from "../src/types";
 import { BUILDER, RECEIPT_ID, decisionPayload, hangingAnswer, mockFetch, okAssessment, proposal } from "./helpers";
@@ -121,6 +122,62 @@ describe("toGuardEvent", () => {
     assert.equal(toGuardEvent(outcome({ proposal: proposal({ amountUsdc: 0 }) }), CONTEXT), undefined);
     assert.equal(toGuardEvent(outcome({ proposal: proposal({ amountUsdc: 1.0000001 }) }), CONTEXT), undefined);
     assert.equal(toGuardEvent(outcome({ proposal: proposal({ invoiceId: "a\nb" }) }), CONTEXT), undefined);
+  });
+
+  it("sends no agent check when the check was off", () => {
+    const event = toGuardEvent(outcome(), CONTEXT);
+    assert.equal(event !== undefined && "agentCheck" in event, false);
+  });
+
+  it("sends what the agent check read, without the failure text", () => {
+    const event = toGuardEvent(outcome({ agentCheck: agentCheck() }), CONTEXT);
+    assert.deepEqual(event?.agentCheck, {
+      network: "testnet",
+      agentId: "42",
+      payee: "agent-wallet",
+      agentsOwned: null,
+      reviewCount: 3,
+      reviewValue: "4.5",
+    });
+    assert.equal(JSON.stringify(event).includes("timed out"), false);
+  });
+});
+
+function agentCheck(overrides: Partial<AgentCheck> = {}): AgentCheck {
+  return {
+    network: "testnet",
+    agentId: "42",
+    payee: "agent-wallet",
+    agentsOwned: undefined,
+    reviews: { count: 3, value: "4.5" },
+    reviewers: 2,
+    failure: "reviews: timed out",
+    condition: undefined,
+    ...overrides,
+  };
+}
+
+describe("toGuardAgentCheck", () => {
+  it("keeps the agents owned when the invoice names no agent", () => {
+    assert.deepEqual(
+      toGuardAgentCheck(agentCheck({ network: "mainnet", agentId: undefined, payee: undefined, agentsOwned: "2", reviews: undefined })),
+      { network: "mainnet", agentId: null, payee: null, agentsOwned: "2", reviewCount: null, reviewValue: null },
+    );
+  });
+
+  it("sends null for anything the Console would refuse, so the event still arrives", () => {
+    const tooWide = `${"9".repeat(41)}.5`;
+    const body = toGuardAgentCheck(agentCheck({ reviews: { count: 1, value: tooWide } }));
+    assert.equal(body.reviewCount, null);
+    assert.equal(body.reviewValue, null);
+    const badId = toGuardAgentCheck(agentCheck({ agentId: "042" }));
+    assert.equal(badId.agentId, null);
+    assert.equal(badId.payee, null);
+  });
+
+  it("sends a registry that could not be read as an agent with no link", () => {
+    const body = toGuardAgentCheck(agentCheck({ payee: undefined, reviews: undefined, failure: "registry: no answer" }));
+    assert.deepEqual(body, { network: "testnet", agentId: "42", payee: null, agentsOwned: null, reviewCount: null, reviewValue: null });
   });
 });
 

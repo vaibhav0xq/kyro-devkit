@@ -185,6 +185,11 @@ describe("erc8004: encoding", () => {
     assert.throws(() => decodeSummary(`0x${word(1n)}`), /too short/);
   });
 
+  it("refuses a summary with more than 18 decimals", () => {
+    assert.deepEqual(decodeSummary(`0x${word(1n)}${word(5n)}${word(18n)}`), { count: 1, value: "0.000000000000000005" });
+    assert.throws(() => decodeSummary(`0x${word(1n)}${word(5n)}${word(19n)}`), /out of range/);
+  });
+
   it("formats scaled numbers without float rounding", () => {
     assert.equal(formatScaled(5n, 3), "0.005");
     assert.equal(formatScaled(1200n, 2), "12");
