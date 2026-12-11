@@ -8,6 +8,7 @@
  * throws, every request has a short timeout and a failed report is only
  * counted. The key is sent as a bearer token and never printed.
  */
+import type { AgentCheck, PayeeLink, RegistryNetwork } from "./erc8004";
 import type { GateOutcome } from "./gate";
 import type { Mode } from "./types";
 
@@ -32,6 +33,18 @@ export interface GuardEventBody {
   conditions: string[];
   receiptId: string | null;
   occurredAt: string;
+  /** Only present when the ERC-8004 agent check ran for this payment. */
+  agentCheck?: GuardAgentCheckBody;
+}
+
+/** What the ERC-8004 agent check read. Never includes the free-text failure. */
+export interface GuardAgentCheckBody {
+  network: RegistryNetwork;
+  agentId: string | null;
+  payee: PayeeLink | null;
+  agentsOwned: string | null;
+  reviewCount: number | null;
+  reviewValue: string | null;
 }
 
 export interface ReportContext {
@@ -47,6 +60,32 @@ const RUN_ID = /^[A-Za-z0-9._:-]{1,64}$/;
 const INVOICE_ID = /^[^\u0000-\u001f\u007f]{1,128}$/;
 const CHAINS = new Set(["ARC-TESTNET", "ARC"]);
 const MAX_USDC = 1_000_000_000;
+const UINT_DECIMAL = /^(0|[1-9][0-9]{0,77})$/;
+const SCALED_DECIMAL = /^-?(0|[1-9][0-9]{0,39})(\.[0-9]{1,18})?$/;
+
+/**
+ * Maps the agent check to the shape the Console accepts. A field the Console
+ * would refuse is sent as null, so the rest of the event still arrives.
+ */
+export function toGuardAgentCheck(check: AgentCheck): GuardAgentCheckBody {
+  const agentId = check.agentId !== undefined && UINT_DECIMAL.test(check.agentId) ? check.agentId : null;
+  const agentsOwned = check.agentsOwned !== undefined && UINT_DECIMAL.test(check.agentsOwned) ? check.agentsOwned : null;
+  const reviews =
+    check.reviews !== undefined &&
+    Number.isSafeInteger(check.reviews.count) &&
+    check.reviews.count >= 0 &&
+    SCALED_DECIMAL.test(check.reviews.value)
+      ? check.reviews
+      : undefined;
+  return {
+    network: check.network,
+    agentId,
+    payee: agentId !== null ? (check.payee ?? null) : null,
+    agentsOwned,
+    reviewCount: reviews?.count ?? null,
+    reviewValue: reviews?.value ?? null,
+  };
+}
 
 /** A positive amount the Console accepts: at most six decimals and at most one billion. */
 function isReportableAmount(value: number): boolean {
@@ -104,6 +143,7 @@ export function toGuardEvent(outcome: GateOutcome, context: ReportContext): Guar
     conditions: [...new Set(conditions)].slice(0, 16),
     receiptId: outcome.receipt?.id ?? null,
     occurredAt: context.occurredAt.toISOString(),
+    ...(outcome.agentCheck !== undefined ? { agentCheck: toGuardAgentCheck(outcome.agentCheck) } : {}),
   };
 }
 

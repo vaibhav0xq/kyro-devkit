@@ -364,8 +364,11 @@ advisory limit, what the payee already received in the window and the
 conditions. Each outcome is one keyed request with a 5 second timeout. A
 report that fails is counted on the `console` line and never changes a
 decision or a payment. Reporting is off by default, refused with
-`--simulate` and the key is never printed. The Console shows these rows as
-the agent's own report; they do not feed Kyro scores or decisions.
+`--simulate` and the key is never printed. When the ERC-8004 agent check is
+on, each outcome also carries what it read: the network, the agent id, how
+the payee is linked to that agent, the agents the payee owns and the review
+summary. Error text is never sent. The Console shows these rows as the
+agent's own report; they do not feed Kyro scores or decisions.
 
 ## ERC-8004 agent check
 

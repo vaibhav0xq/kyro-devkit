@@ -57,8 +57,9 @@ decision. Details are in the
 Set `AGENT_GATE_REPORT=1` and `KYRO_API_KEY` to a key from the Kyro Console.
 After each run the gate sends every outcome to the Console Guard page, with
 its amounts and reason. Reporting is off by default, never changes a
-decision or a payment, and the key is never printed. The Console shows these
-rows as the agent's own report.
+decision or a payment, and the key is never printed. With the ERC-8004 check
+on, each row also shows the agent and how the payee is linked to it. The
+Console shows these rows as the agent's own report.
 
 ## Where it runs
 
