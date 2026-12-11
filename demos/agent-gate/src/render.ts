@@ -11,6 +11,7 @@ import type {
   Condition,
   ExecutionResult,
   Mode,
+  PayeeWindow,
   PolicyDecision,
   Proposal,
   ReceiptOutcome,
@@ -53,6 +54,8 @@ export interface HeaderInfo {
   receipts: boolean;
   /** Live only: the CLI binary and how long each transfer may take. */
   circle?: { bin: string; timeoutMs: number };
+  /** Payee guard settings. Absent leaves the header as it was before the guard. */
+  guard?: { windowHours: number; autoCap: boolean; report?: boolean };
 }
 
 export function renderHeader(out: Out, info: HeaderInfo): void {
@@ -61,6 +64,17 @@ export function renderHeader(out: Out, info: HeaderInfo): void {
   out(row("chain", info.chain));
   out(row("caps", `${usdc(info.caps.maxUsdcPerTransfer)} per transfer, ${usdc(info.caps.maxUsdcPerRun)} per run`));
   out(row("payer", info.agentWallet ?? "not set (AGENT_WALLET_ADDRESS); the printed command carries a placeholder"));
+  if (info.guard !== undefined) {
+    const autoCap = `${info.guard.autoCap ? ", auto-cap on" : ""}${info.guard.report === true ? ", Console reporting on" : ""}`;
+    out(
+      row(
+        "guard",
+        info.guard.windowHours > 0
+          ? `advisory limit per payee over ${Number(info.guard.windowHours.toFixed(2))} h${autoCap}`
+          : `off (payee window 0)${autoCap}`,
+      ),
+    );
+  }
   if (info.circle !== undefined) {
     out(
       row(
@@ -159,13 +173,24 @@ export function renderPolicy(out: Out, policy: PolicyDecision, interactive: bool
   }
   if (policy.action === "hold") {
     if (policy.cappedAmountUsdc === undefined) {
-      out(cont("no capped alternative is available (run budget exhausted)"));
+      out(cont("no capped alternative is available (run budget or payee limit used up)"));
     } else if (interactive) {
       out(cont(`capped alternative ${usdc(policy.cappedAmountUsdc)}, asking a human`));
     } else {
       out(cont(`capped alternative ${usdc(policy.cappedAmountUsdc)} would need a human (run with --interactive)`));
     }
   }
+}
+
+/** The payee guard's input: what this payee already got inside the window. */
+export function renderPayeeWindow(out: Out, payeeWindow: PayeeWindow): void {
+  const hours = Number((payeeWindow.windowMs / 3_600_000).toFixed(2));
+  out(cont(`payee guard: ${usdc(payeeWindow.paidUsdc)} already sent to this payee in the last ${hours} h`));
+}
+
+/** The guard paid a limit-only hold at its capped amount, without a human. */
+export function renderAutoCap(out: Out, amountUsdc: number): void {
+  out(row("guard", `auto-capped to ${usdc(amountUsdc)}, the rest of the request is not paid`));
 }
 
 export function renderHumanAnswer(out: Out, approved: boolean, amountUsdc: number): void {
@@ -306,6 +331,13 @@ export function renderSummary(out: Out, summary: SummaryInfo): void {
   const mode = summary.mode === "dry-run" ? "dry-run, nothing was submitted" : "live";
   out(row("summary", `${counts}. ${reads}.${receipts} ${budget}. Mode ${mode}.`));
   out(row("audit", summary.auditPath));
+}
+
+/** Console reporting result. Shown only when AGENT_GATE_REPORT is on. */
+export function renderReport(out: Out, summary: { sent: number; failed: number; skipped: number }): void {
+  const failed = summary.failed > 0 ? `, ${summary.failed} not accepted` : "";
+  const skipped = summary.skipped > 0 ? `, ${summary.skipped} not reportable` : "";
+  out(row("console", `${summary.sent} outcomes sent to the Kyro Console${failed}${skipped}. Payments were not affected.`));
 }
 
 export interface ResumeHeaderInfo {

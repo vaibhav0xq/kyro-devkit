@@ -14,6 +14,7 @@ import type {
   PolicyDecision,
   PolicyInput,
   Proposal,
+  PayeeWindow,
   RecentPayment,
 } from "./types";
 import { CHAIN } from "./types";
@@ -44,6 +45,29 @@ export function isValidUsdcAmount(value: unknown): value is number {
 export function floorUsdc(value: number): number {
   let micro = Math.floor(Number((value * 1_000_000).toFixed(6)));
   if (micro / 1_000_000 > value) micro -= 1;
+  return Math.max(micro, 0) / 1_000_000;
+}
+
+/** Whole micro-USDC, so sums of payments compare without float drift. */
+export function toMicroUsdc(value: number): number {
+  return Math.round(value * 1_000_000);
+}
+
+function formatHours(windowMs: number): string {
+  const hours = windowMs / 3_600_000;
+  return `${Number(hours.toFixed(2))} h`;
+}
+
+/**
+ * What is left of the advisory limit for this payee inside the guard window.
+ * Never negative. Undefined when the guard is off.
+ */
+export function payeeHeadroomUsdc(
+  advisoryLimitUsdc: number,
+  payeeWindow: PayeeWindow | undefined,
+): number | undefined {
+  if (payeeWindow === undefined) return undefined;
+  const micro = toMicroUsdc(advisoryLimitUsdc) - toMicroUsdc(payeeWindow.paidUsdc);
   return Math.max(micro, 0) / 1_000_000;
 }
 
@@ -151,10 +175,13 @@ export function cappedAlternative(input: {
   advisoryLimitUsdc: number | undefined;
   caps: Caps;
   spentUsdcThisRun: number;
+  /** What is left of the advisory limit for this payee in the guard window, when the guard is on. */
+  payeeHeadroomUsdc?: number;
 }): number | undefined {
   const remainingRun = input.caps.maxUsdcPerRun - input.spentUsdcThisRun;
   const candidates = [input.requestedUsdc, input.caps.maxUsdcPerTransfer, remainingRun];
   if (input.advisoryLimitUsdc !== undefined) candidates.push(input.advisoryLimitUsdc);
+  if (input.payeeHeadroomUsdc !== undefined) candidates.push(input.payeeHeadroomUsdc);
   const capped = floorUsdc(Math.min(...candidates));
   return capped > 0 ? capped : undefined;
 }
@@ -224,6 +251,24 @@ export function decide(input: PolicyInput): PolicyDecision {
     });
   }
 
+  // The payee guard. The advisory limit is Kyro's view of how much to send
+  // this counterparty, so the guard holds the total sent to one payee in the
+  // window to it, not each payment alone. Only raised once something was
+  // already sent, so a first payment over the limit keeps exactly the
+  // OVER_ADVISORY_LIMIT hold it always had.
+  const payeeWindow = input.payeeWindow;
+  if (
+    payeeWindow !== undefined &&
+    toMicroUsdc(payeeWindow.paidUsdc) > 0 &&
+    toMicroUsdc(payeeWindow.paidUsdc) + toMicroUsdc(amount) > toMicroUsdc(advisoryLimitUsdc)
+  ) {
+    conditions.push({
+      code: "OVER_PAYEE_WINDOW_LIMIT",
+      action: "hold",
+      message: `${formatUsdc(payeeWindow.paidUsdc)} already went to this payee in the last ${formatHours(payeeWindow.windowMs)}, so ${formatUsdc(amount)} more would pass the advisory limit of ${formatUsdc(advisoryLimitUsdc)}`,
+    });
+  }
+
   if (amount > caps.maxUsdcPerTransfer) {
     conditions.push({
       code: "OVER_TRANSFER_CAP",
@@ -268,11 +313,13 @@ export function decide(input: PolicyInput): PolicyDecision {
     return { action, conditions };
   }
 
+  const headroom = payeeHeadroomUsdc(advisoryLimitUsdc, payeeWindow);
   const cappedAmountUsdc = cappedAlternative({
     requestedUsdc: amount,
     advisoryLimitUsdc,
     caps,
     spentUsdcThisRun,
+    ...(headroom !== undefined ? { payeeHeadroomUsdc: headroom } : {}),
   });
   return cappedAmountUsdc === undefined
     ? { action, conditions }

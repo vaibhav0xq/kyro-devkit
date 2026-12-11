@@ -17,13 +17,22 @@
  * advisory limit disagrees with the read the policy used turns the proceed
  * into a hold; a receipt Kyro could not mint turns it into a refuse. The
  * executor runs only when the receipt agrees with the payment it documents.
+ *
+ * The payee guard adds one input to the policy: what this payee already
+ * received inside a rolling window, from live entries in the audit log plus,
+ * in dry-run, the proceeds earlier in the same run. The advisory limit then
+ * applies to that total, so a large payment split into small ones is held.
+ * With --auto-cap a hold caused only by limits proceeds at the capped amount
+ * without a human; every other hold still waits.
  */
 import { randomUUID } from "node:crypto";
 import type { AuditLog } from "./audit";
 import type { KyroGateway } from "./kyro";
-import { DUPLICATE_WINDOW_MS, decide, normaliseAddress, prescreen } from "./policy";
+import { DUPLICATE_WINDOW_MS, decide, normaliseAddress, prescreen, toMicroUsdc } from "./policy";
 import {
   renderAssessment,
+  renderAutoCap,
+  renderPayeeWindow,
   renderExecution,
   renderHumanAnswer,
   renderKeyReuse,
@@ -45,6 +54,7 @@ import type {
   Executor,
   MintedReceipt,
   Mode,
+  PayeeWindow,
   PolicyDecision,
   Proposal,
   ReceiptOutcome,
@@ -72,6 +82,32 @@ export interface GateDeps {
   allowedRecipients?: ReadonlySet<string>;
   /** Idempotency key source, injected by tests. Defaults to a random UUID v4. */
   newIdempotencyKey?: () => string;
+  /** Payee guard window in milliseconds. Undefined or 0 turns the guard off. */
+  payeeWindowMs?: number;
+  /**
+   * Proceed at the capped amount without asking when every condition behind
+   * a hold is a limit (advisory, payee window, per transfer, run budget).
+   * Off unless set. Never turns a refuse or any other hold into a payment.
+   */
+  autoCap?: boolean;
+}
+
+/** Holds that only say "too much". The capped amount answers every one of them. */
+export const CAPPABLE_CONDITIONS: ReadonlySet<Condition["code"]> = new Set([
+  "OVER_ADVISORY_LIMIT",
+  "OVER_PAYEE_WINDOW_LIMIT",
+  "OVER_TRANSFER_CAP",
+  "RUN_BUDGET_EXCEEDED",
+]);
+
+/** True when auto-cap may pay this hold at its capped amount. */
+export function canAutoCap(policy: PolicyDecision): boolean {
+  return (
+    policy.action === "hold" &&
+    policy.cappedAmountUsdc !== undefined &&
+    policy.conditions.length > 0 &&
+    policy.conditions.every((condition) => CAPPABLE_CONDITIONS.has(condition.code))
+  );
 }
 
 export interface GateOutcome {
@@ -81,6 +117,10 @@ export interface GateOutcome {
   action: Action;
   approvedAmountUsdc: number | undefined;
   humanApproved: boolean;
+  /** The payee guard proceeded at the capped amount on its own (--auto-cap). */
+  autoCapped: boolean;
+  /** What the payee had already received in the guard window; undefined when the guard was off or not reached. */
+  payeeWindowPaidUsdc: number | undefined;
   /** Set when a receipt was minted for this proposal, also on a RECEIPT_MISMATCH hold. */
   receipt: MintedReceipt | undefined;
   /** Raised by the receipt step when it changed the action; the policy's own conditions stay in `policy`. */
@@ -203,6 +243,24 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
         ...(await deps.audit.recentLivePayments(now, DUPLICATE_WINDOW_MS)),
         ...inRunPayments,
       ];
+
+      // Payee guard: only for a proposal that reached Kyro, so the address is
+      // valid. In live mode this run's own proceeds are already in the log as
+      // intents; in dry-run they are not, so they are added from memory.
+      let payeeWindow: PayeeWindow | undefined;
+      const windowMs = deps.payeeWindowMs ?? 0;
+      if (windowMs > 0 && assessment !== undefined) {
+        const payee = normaliseAddress(proposal.to);
+        let paidMicro = toMicroUsdc(await deps.audit.livePaidTo(payee, now, windowMs));
+        if (deps.mode === "dry-run") {
+          for (const payment of inRunPayments) {
+            if (payment.to === payee) paidMicro += toMicroUsdc(payment.amountUsdc);
+          }
+        }
+        payeeWindow = { windowMs, paidUsdc: paidMicro / 1_000_000 };
+      }
+
+
       const policy = decide({
         proposal,
         assessment,
@@ -212,14 +270,23 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
         recentPayments,
         now,
         ...screenContext,
+        ...(payeeWindow !== undefined ? { payeeWindow } : {}),
       });
 
-      const canAsk = deps.prompt !== undefined && policy.action === "hold" && policy.cappedAmountUsdc !== undefined;
+      const autoCapped = deps.autoCap === true && canAutoCap(policy);
+      const canAsk =
+        !autoCapped && deps.prompt !== undefined && policy.action === "hold" && policy.cappedAmountUsdc !== undefined;
       renderPolicy(deps.out, policy, canAsk);
+      if (payeeWindow !== undefined) renderPayeeWindow(deps.out, payeeWindow);
 
       let action: Action = policy.action;
       let approvedAmountUsdc: number | undefined = policy.action === "proceed" ? proposal.amountUsdc : undefined;
       let humanApproved = false;
+      if (autoCapped && policy.cappedAmountUsdc !== undefined) {
+        action = "proceed";
+        approvedAmountUsdc = policy.cappedAmountUsdc;
+        renderAutoCap(deps.out, policy.cappedAmountUsdc);
+      }
       if (canAsk && deps.prompt !== undefined && policy.cappedAmountUsdc !== undefined) {
         const capped = policy.cappedAmountUsdc;
         const answer = await deps.prompt(
@@ -306,6 +373,9 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
         receiptPayloadHash: receipt?.payloadHash ?? null,
         receiptDeduped: receipt?.deduped ?? null,
         receiptUrl: receipt?.url ?? null,
+        payeeWindowPaidUsdc: payeeWindow?.paidUsdc ?? null,
+        payeeWindowHours: payeeWindow !== undefined ? payeeWindow.windowMs / 3_600_000 : null,
+        autoCapped,
       });
 
       let execution: ExecutionResult | undefined;
@@ -356,6 +426,8 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
         action,
         approvedAmountUsdc,
         humanApproved,
+        autoCapped,
+        payeeWindowPaidUsdc: payeeWindow?.paidUsdc,
         receipt,
         receiptCondition: receiptIssue,
         execution,

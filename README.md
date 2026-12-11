@@ -237,6 +237,12 @@ read holds the payment and a receipt that cannot be minted refuses it. The
 demo README covers Windows, preflight, caps, receipts, the audit log and
 exit codes.
 
+The agent guard applies Kyro's advisory limit to everything sent to one payee
+in a rolling window (24 hours by default), so an agent cannot split one large
+payment into many small ones. It allows, caps or holds each payment and can
+report every outcome to the Kyro Console. See
+[`docs/AGENT-GUARD.md`](./docs/AGENT-GUARD.md).
+
 The first live transfer through the gate ran on 9 September 2026 on Arc
 Testnet: 1.5 USDC, state `COMPLETE`, transaction
 [`0xe855692eff6927a7711c7dc483db6b82c4132d29eadbdd63f8a49165fe14f873`](https://testnet.arcscan.app/tx/0xe855692eff6927a7711c7dc483db6b82c4132d29eadbdd63f8a49165fe14f873).
@@ -280,7 +286,7 @@ examples/curl            copy-paste calls and kyro.sh
 examples/python          stdlib quickstart
 examples/typescript      SDK quickstart wired to the workspace build
 demos/agent-gate         Circle CLI agent with Kyro in the payment approval path
-docs/                    API one-pager, architecture outline, README images
+docs/                    API one-pager, architecture outline, agent guard guide, README images
 .github/workflows        CI: spec drift, typecheck, tests, build, example parse checks
 CHANGELOG-ETHONLINE.md   pre-existing work versus event-window work, dated
 CONTRIBUTING.md          how to propose changes and what belongs here

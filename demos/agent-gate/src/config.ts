@@ -26,7 +26,12 @@ export const DEFAULTS = {
   minIntervalMs: 1500,
   /** The CLI itself gives up after about 180 s of polling; leave it room to answer. */
   circleTimeoutMs: 240_000,
+  /** Payee guard window. 0 turns the guard off. */
+  payeeWindowHours: 24,
 };
+
+/** Upper bound for the payee guard window: 30 days. */
+export const MAX_PAYEE_WINDOW_HOURS = 720;
 
 export const SIMULATION_KINDS: readonly SimulationKind[] = ["timeout", "rate_limit", "server_error"];
 
@@ -52,6 +57,9 @@ export interface Flags {
   interactive: boolean;
   simulate?: string;
   receipts?: string;
+  payeeWindow?: string;
+  /** Present only when --auto-cap was given. */
+  autoCap?: boolean;
 }
 
 export interface Config {
@@ -71,6 +79,15 @@ export interface Config {
   timeoutMs: number;
   minIntervalMs: number;
   auditLogPath: string;
+  /** Payee guard window in hours. 0 means the guard is off. */
+  payeeWindowHours: number;
+  /** Proceed at the capped amount without a human when only limits caused the hold. */
+  autoCap: boolean;
+  /**
+   * Console reporting: set when AGENT_GATE_REPORT is on. Holds the Console
+   * API key from KYRO_API_KEY, which is sent as a bearer token and never printed.
+   */
+  report: { apiKey: string } | undefined;
 }
 
 export const USAGE = `Usage: pnpm agent-gate [-- [command] flags]
@@ -94,15 +111,21 @@ Flags:
                         held if the receipt disagrees with the read and refused if none could be minted
                         (default off in dry-run, on in live)
   --interactive         on a hold, ask a human to approve the capped alternative (TTY only)
+  --payee-window <h>    payee guard window in hours (default ${DEFAULTS.payeeWindowHours}, 0 turns the guard off, at most
+                        ${MAX_PAYEE_WINDOW_HOURS}): the advisory limit applies to everything sent to one payee in the
+                        window, so one large payment split into small ones is held
+  --auto-cap            on a hold caused only by limits, pay the capped amount without a human
+                        (off by default; any other hold still waits)
   --help                this text
 
 Environment (a .env file next to this package is read, existing variables win):
   AGENT_GATE_MODE, AGENT_WALLET_ADDRESS, CIRCLE_BIN, CIRCLE_TIMEOUT_MS, MAX_USDC_PER_TRANSFER,
   MAX_USDC_PER_RUN, KYRO_TIMEOUT_MS, KYRO_MIN_INTERVAL_MS, AGENT_GATE_RECEIPTS, AGENT_GATE_INTERACTIVE,
-  AGENT_GATE_AUDIT_LOG`;
+  AGENT_GATE_AUDIT_LOG, AGENT_GATE_PAYEE_WINDOW_HOURS, AGENT_GATE_AUTO_CAP,
+  AGENT_GATE_REPORT with KYRO_API_KEY (send each outcome to the Kyro Console Guard page; off by default)`;
 
-const VALUE_FLAGS = new Set(["tasks", "mode", "only", "simulate", "receipts"]);
-const BOOLEAN_FLAGS = new Set(["interactive", "help"]);
+const VALUE_FLAGS = new Set(["tasks", "mode", "only", "simulate", "receipts", "payee-window"]);
+const BOOLEAN_FLAGS = new Set(["interactive", "help", "auto-cap"]);
 
 /** Parses process.argv.slice(2). A leading literal "--" (forwarded by pnpm) is dropped. */
 export function parseFlags(argv: readonly string[]): Flags {
@@ -130,6 +153,7 @@ export function parseFlags(argv: readonly string[]): Flags {
       if (eq !== -1) throw new ConfigError(`--${name} takes no value`);
       if (name === "interactive") flags.interactive = true;
       if (name === "help") flags.help = true;
+      if (name === "auto-cap") flags.autoCap = true;
       continue;
     }
     if (!VALUE_FLAGS.has(name)) {
@@ -150,6 +174,7 @@ export function parseFlags(argv: readonly string[]): Flags {
     if (name === "only") flags.only = value;
     if (name === "simulate") flags.simulate = value;
     if (name === "receipts") flags.receipts = value;
+    if (name === "payee-window") flags.payeeWindow = value;
   }
   return flags;
 }
@@ -233,6 +258,46 @@ function resolveReceipts(flags: Flags, env: NodeJS.ProcessEnv, mode: Mode): bool
   return raw === "on";
 }
 
+/** --payee-window wins over AGENT_GATE_PAYEE_WINDOW_HOURS, which wins over the default. */
+function resolvePayeeWindowHours(flags: Flags, env: NodeJS.ProcessEnv): number {
+  const fromEnv = env.AGENT_GATE_PAYEE_WINDOW_HOURS?.trim();
+  const raw = flags.payeeWindow ?? (fromEnv !== undefined && fromEnv !== "" ? fromEnv : undefined);
+  if (raw === undefined) return DEFAULTS.payeeWindowHours;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > MAX_PAYEE_WINDOW_HOURS) {
+    const source = flags.payeeWindow !== undefined ? "--payee-window" : "AGENT_GATE_PAYEE_WINDOW_HOURS";
+    throw new ConfigError(
+      `${source} must be a number of hours from 0 to ${MAX_PAYEE_WINDOW_HOURS}, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return value;
+}
+
+/**
+ * AGENT_GATE_REPORT turns Console reporting on and then needs KYRO_API_KEY,
+ * a Console key. Refused with --simulate, whose outcomes are not real, and
+ * by resume, which decides nothing. The key itself never appears in an error.
+ */
+function resolveReport(
+  flags: Flags,
+  env: NodeJS.ProcessEnv,
+  simulate: SimulationKind | undefined,
+): { apiKey: string } | undefined {
+  if (!readSwitch(env, "AGENT_GATE_REPORT")) return undefined;
+  if (flags.command === "resume") return undefined;
+  if (simulate !== undefined) {
+    throw new ConfigError("AGENT_GATE_REPORT is refused with --simulate; simulated outcomes are not sent to the Console");
+  }
+  const apiKey = env.KYRO_API_KEY?.trim();
+  if (apiKey === undefined || apiKey === "") {
+    throw new ConfigError("AGENT_GATE_REPORT needs KYRO_API_KEY, an API key from the Kyro Console. Nothing was read.");
+  }
+  if (!/^kyro_live_[A-Za-z0-9_-]{8,200}$/.test(apiKey)) {
+    throw new ConfigError("KYRO_API_KEY does not look like a Kyro Console key (kyro_live_...). Nothing was read.");
+  }
+  return { apiKey };
+}
+
 export function resolveConfig(flags: Flags, env: NodeJS.ProcessEnv, packageDir: string): Config {
   const modeRaw = flags.mode ?? env.AGENT_GATE_MODE?.trim() ?? DEFAULTS.mode;
   if (modeRaw !== "dry-run" && modeRaw !== "live") {
@@ -302,5 +367,8 @@ export function resolveConfig(flags: Flags, env: NodeJS.ProcessEnv, packageDir: 
     timeoutMs: readNumber(env, "KYRO_TIMEOUT_MS", DEFAULTS.timeoutMs, 1),
     minIntervalMs: readNumber(env, "KYRO_MIN_INTERVAL_MS", DEFAULTS.minIntervalMs, 0),
     auditLogPath: resolve(packageDir, env.AGENT_GATE_AUDIT_LOG?.trim() || DEFAULTS.auditFile),
+    payeeWindowHours: resolvePayeeWindowHours(flags, env),
+    autoCap: flags.autoCap === true || readSwitch(env, "AGENT_GATE_AUTO_CAP"),
+    report: resolveReport(flags, env, simulate),
   };
 }
