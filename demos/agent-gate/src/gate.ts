@@ -276,7 +276,7 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
       const autoCapped = deps.autoCap === true && canAutoCap(policy);
       const canAsk =
         !autoCapped && deps.prompt !== undefined && policy.action === "hold" && policy.cappedAmountUsdc !== undefined;
-      renderPolicy(deps.out, policy, canAsk);
+      renderPolicy(deps.out, policy, canAsk, autoCapped);
       if (payeeWindow !== undefined) renderPayeeWindow(deps.out, payeeWindow);
 
       let action: Action = policy.action;
