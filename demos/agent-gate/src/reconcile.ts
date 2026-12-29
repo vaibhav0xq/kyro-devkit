@@ -89,10 +89,15 @@ function stringOrNull(value: unknown): string | null {
  * True when this transaction could be the attempt. Every field has to
  * agree; a missing or malformed one is a mismatch, never a maybe.
  */
-function isCandidate(entry: Record<string, unknown>, attempt: UnresolvedAttempt, agentWallet: string): boolean {
+function isCandidate(
+  entry: Record<string, unknown>,
+  attempt: UnresolvedAttempt,
+  agentWallet: string,
+  chain: string,
+): boolean {
   if (entry.transactionType !== "OUTBOUND") return false;
   if (entry.operation !== "TRANSFER") return false;
-  if (entry.blockchain !== CHAIN) return false;
+  if (entry.blockchain !== chain) return false;
 
   const source = entry.sourceAddress;
   if (typeof source !== "string" || normaliseAddress(source) !== normaliseAddress(agentWallet)) return false;
@@ -123,6 +128,7 @@ export function interpretReconcileOutput(
   attempt: UnresolvedAttempt,
   agentWallet: string,
   outcome: CliOutcome,
+  chain: string = CHAIN,
 ): ReconcileOutcome {
   if (outcome.spawnError !== undefined) {
     return { outcome: "unknown", detail: `cannot start the Circle CLI: ${outcome.spawnError}` };
@@ -159,7 +165,7 @@ export function interpretReconcileOutput(
   }
 
   const candidates = transactions.filter(
-    (entry): entry is Record<string, unknown> => isRecord(entry) && isCandidate(entry, attempt, agentWallet),
+    (entry): entry is Record<string, unknown> => isRecord(entry) && isCandidate(entry, attempt, agentWallet, chain),
   );
 
   if (candidates.length === 0) {

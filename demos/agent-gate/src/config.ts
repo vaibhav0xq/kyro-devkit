@@ -9,6 +9,8 @@ import { resolve } from "node:path";
 import type { Caps, Mode, ReceiptsSetting, SimulationKind } from "./types";
 import { MAX_REVIEWERS, REGISTRY_NETWORKS, REGISTRY_NETWORK_INFO } from "./erc8004";
 import type { RegistryNetwork } from "./erc8004";
+import { PAYMENT_NETWORKS, PAYMENT_NETWORK_INFO, isPaymentNetwork } from "./network";
+import type { PaymentNetworkInfo } from "./network";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -31,6 +33,12 @@ export const DEFAULTS = {
   /** Payee guard window. 0 turns the guard off. */
   payeeWindowHours: 24,
 };
+
+/**
+ * The shipped mainnet task file. Its recipient is someone else's wallet, so
+ * a live mainnet run refuses it: copy it and put a recipient you control.
+ */
+export const MAINNET_EXAMPLE_TASKS = "tasks/invoices.mainnet.example.json";
 
 /** Upper bound for the payee guard window: 30 days. */
 export const MAX_PAYEE_WINDOW_HOURS = 720;
@@ -63,6 +71,9 @@ export interface Flags {
   /** Present only when --auto-cap was given. */
   autoCap?: boolean;
   erc8004?: string;
+  network?: string;
+  /** Present only when --confirm-mainnet was given. Never read from the environment. */
+  confirmMainnet?: boolean;
 }
 
 /** The optional ERC-8004 agent check. Undefined when it is off. */
@@ -76,6 +87,8 @@ export interface AgentCheckConfig {
 export interface Config {
   command: Command;
   mode: Mode;
+  /** Payment network: testnet (default) or mainnet. Decides the chain, explorer, default caps and audit log. */
+  network: PaymentNetworkInfo;
   tasksPath: string;
   only: string | undefined;
   interactive: boolean;
@@ -87,6 +100,8 @@ export interface Config {
   /** Live only: how long one Circle CLI spawn may take before it is stopped and reported unknown. */
   circleTimeoutMs: number;
   caps: Caps;
+  /** Cap on live USDC across all payees in a rolling 24 h. Undefined means none (testnet default). */
+  maxUsdcPerDay: number | undefined;
   timeoutMs: number;
   minIntervalMs: number;
   auditLogPath: string;
@@ -118,7 +133,13 @@ Flags:
   --only <invoiceId>    run a single invoice from the task file
   --mode <dry-run|live> dry-run (default) prints the Circle CLI command and runs nothing;
                         live spawns it for every proceed and needs AGENT_WALLET_ADDRESS plus
-                        a Circle CLI testnet agent session on this machine
+                        a Circle CLI agent session for the network on this machine
+  --network <net>       testnet (default, ARC-TESTNET) | mainnet (ARC, real USDC). Mainnet uses its own
+                        audit log (${PAYMENT_NETWORK_INFO.mainnet.auditFile}), default caps of
+                        ${PAYMENT_NETWORK_INFO.mainnet.maxUsdcPerTransfer} USDC per transfer and ${PAYMENT_NETWORK_INFO.mainnet.maxUsdcPerRun} USDC per run, and refuses a task file
+                        whose chain is not ARC
+  --confirm-mainnet     required with --network mainnet --mode live; a flag only, never read from
+                        the environment or .env, so a live mainnet run is always typed on purpose
   --simulate <kind>     timeout | rate_limit | server_error: no request reaches Kyro, labelled SIMULATED (dry-run only)
   --receipts <on|off>   mint a Kyro decision receipt for every proceed before the executor runs; the payment is
                         held if the receipt disagrees with the read and refused if none could be minted
@@ -132,19 +153,20 @@ Flags:
   --erc8004 <network>   off (default) | testnet | mainnet: read the ERC-8004 agent registries on Arc for each
                         payee, read only with no keys. An invoice with an agentId is held when the payee is not
                         that agent's wallet or owner, the agent is not registered or the registry cannot be read.
-                        The registry network is separate from the payment chain, which stays ARC-TESTNET
+                        The registry network is separate from the payment chain, which --network sets
   --help                this text
 
 Environment (a .env file next to this package is read, existing variables win):
-  AGENT_GATE_MODE, AGENT_WALLET_ADDRESS, CIRCLE_BIN, CIRCLE_TIMEOUT_MS, MAX_USDC_PER_TRANSFER,
-  MAX_USDC_PER_RUN, KYRO_TIMEOUT_MS, KYRO_MIN_INTERVAL_MS, AGENT_GATE_RECEIPTS, AGENT_GATE_INTERACTIVE,
+  AGENT_GATE_MODE, AGENT_GATE_NETWORK, AGENT_WALLET_ADDRESS, CIRCLE_BIN, CIRCLE_TIMEOUT_MS, MAX_USDC_PER_TRANSFER,
+  MAX_USDC_PER_RUN, MAX_USDC_PER_DAY (live USDC across all payees in 24 h; off on testnet,
+  ${PAYMENT_NETWORK_INFO.mainnet.maxUsdcPerDay} on mainnet), KYRO_TIMEOUT_MS, KYRO_MIN_INTERVAL_MS, AGENT_GATE_RECEIPTS, AGENT_GATE_INTERACTIVE,
   AGENT_GATE_AUDIT_LOG, AGENT_GATE_PAYEE_WINDOW_HOURS, AGENT_GATE_AUTO_CAP,
   AGENT_GATE_REPORT with KYRO_API_KEY (send each outcome to the Kyro Console Guard page; off by default),
   AGENT_GATE_ERC8004, ERC8004_RPC_URL (https, defaults to the Arc RPC for the network),
   ERC8004_REVIEWERS (comma separated addresses whose reviews you trust; without it reviews are not read)`;
 
-const VALUE_FLAGS = new Set(["tasks", "mode", "only", "simulate", "receipts", "payee-window", "erc8004"]);
-const BOOLEAN_FLAGS = new Set(["interactive", "help", "auto-cap"]);
+const VALUE_FLAGS = new Set(["tasks", "mode", "only", "simulate", "receipts", "payee-window", "erc8004", "network"]);
+const BOOLEAN_FLAGS = new Set(["interactive", "help", "auto-cap", "confirm-mainnet"]);
 
 /** Parses process.argv.slice(2). A leading literal "--" (forwarded by pnpm) is dropped. */
 export function parseFlags(argv: readonly string[]): Flags {
@@ -173,6 +195,7 @@ export function parseFlags(argv: readonly string[]): Flags {
       if (name === "interactive") flags.interactive = true;
       if (name === "help") flags.help = true;
       if (name === "auto-cap") flags.autoCap = true;
+      if (name === "confirm-mainnet") flags.confirmMainnet = true;
       continue;
     }
     if (!VALUE_FLAGS.has(name)) {
@@ -195,6 +218,7 @@ export function parseFlags(argv: readonly string[]): Flags {
     if (name === "receipts") flags.receipts = value;
     if (name === "payee-window") flags.payeeWindow = value;
     if (name === "erc8004") flags.erc8004 = value;
+    if (name === "network") flags.network = value;
   }
   return flags;
 }
@@ -246,6 +270,17 @@ function readNumber(env: NodeJS.ProcessEnv, name: string, fallback: number, mini
     throw new ConfigError(`${name} must be a number of at least ${minimum}, got ${JSON.stringify(raw)}`);
   }
   return value;
+}
+
+function readOptionalNumber(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number | undefined,
+  minimum: number,
+): number | undefined {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  return readNumber(env, name, minimum, minimum);
 }
 
 function readSwitch(env: NodeJS.ProcessEnv, name: string): boolean {
@@ -316,6 +351,31 @@ function resolveReport(
     throw new ConfigError("KYRO_API_KEY does not look like a Kyro Console key (kyro_live_...). Nothing was read.");
   }
   return { apiKey };
+}
+
+/**
+ * --network wins over AGENT_GATE_NETWORK; both default to testnet. A live
+ * run on mainnet also needs --confirm-mainnet on the command line itself:
+ * the environment and .env cannot supply it, so a stray AGENT_GATE_NETWORK
+ * in a .env file can never turn an ordinary live run into a mainnet one.
+ */
+function resolveNetwork(flags: Flags, env: NodeJS.ProcessEnv, mode: Mode): PaymentNetworkInfo {
+  const fromEnv = env.AGENT_GATE_NETWORK?.trim().toLowerCase();
+  const raw = flags.network ?? (fromEnv !== undefined && fromEnv !== "" ? fromEnv : undefined) ?? "testnet";
+  if (!isPaymentNetwork(raw)) {
+    const source = flags.network !== undefined ? "--network" : "AGENT_GATE_NETWORK";
+    throw new ConfigError(`${source} must be one of ${PAYMENT_NETWORKS.join(", ")}, got ${JSON.stringify(raw)}`);
+  }
+  const info = PAYMENT_NETWORK_INFO[raw];
+  if (flags.confirmMainnet === true && info.network !== "mainnet") {
+    throw new ConfigError("--confirm-mainnet only applies with --network mainnet; nothing was read");
+  }
+  if (info.network === "mainnet" && mode === "live" && flags.confirmMainnet !== true) {
+    throw new ConfigError(
+      "live mode on mainnet moves real USDC and needs --confirm-mainnet on the command line (the environment cannot set it). Nothing was read or spawned.",
+    );
+  }
+  return info;
 }
 
 function isRegistryNetwork(value: string): value is RegistryNetwork {
@@ -390,6 +450,8 @@ export function resolveConfig(flags: Flags, env: NodeJS.ProcessEnv, packageDir: 
   }
 
   const receipts = resolveReceipts(flags, env, mode);
+  const network = resolveNetwork(flags, env, mode);
+  const walletHint = `circle wallet list --chain ${network.chain} --type agent`;
 
   const walletRaw = env.AGENT_WALLET_ADDRESS?.trim();
   let agentWallet: string | undefined;
@@ -403,17 +465,17 @@ export function resolveConfig(flags: Flags, env: NodeJS.ProcessEnv, packageDir: 
   // against it, so it needs the payer for the same reason a live run does.
   if (flags.command === "resume" && agentWallet === undefined) {
     throw new ConfigError(
-      "resume needs AGENT_WALLET_ADDRESS, the paying agent wallet whose outbound transfers are read (circle wallet list --chain ARC-TESTNET --type agent). Nothing was read.",
+      `resume needs AGENT_WALLET_ADDRESS, the paying agent wallet whose outbound transfers are read (${walletHint}). Nothing was read.`,
     );
   }
   if (mode === "live" && agentWallet === undefined) {
     throw new ConfigError(
-      "live mode needs AGENT_WALLET_ADDRESS, the paying agent wallet on ARC-TESTNET (circle wallet list --chain ARC-TESTNET --type agent). Nothing was read or spawned.",
+      `live mode needs AGENT_WALLET_ADDRESS, the paying agent wallet on ${network.chain} (${walletHint}). Nothing was read or spawned.`,
     );
   }
 
-  const maxUsdcPerTransfer = readNumber(env, "MAX_USDC_PER_TRANSFER", DEFAULTS.maxUsdcPerTransfer, 0.000001);
-  const maxUsdcPerRun = readNumber(env, "MAX_USDC_PER_RUN", DEFAULTS.maxUsdcPerRun, 0.000001);
+  const maxUsdcPerTransfer = readNumber(env, "MAX_USDC_PER_TRANSFER", network.maxUsdcPerTransfer, 0.000001);
+  const maxUsdcPerRun = readNumber(env, "MAX_USDC_PER_RUN", network.maxUsdcPerRun, 0.000001);
   if (maxUsdcPerTransfer > maxUsdcPerRun) {
     throw new ConfigError("MAX_USDC_PER_TRANSFER cannot exceed MAX_USDC_PER_RUN");
   }
@@ -421,10 +483,21 @@ export function resolveConfig(flags: Flags, env: NodeJS.ProcessEnv, packageDir: 
   const circleBin = env.CIRCLE_BIN?.trim() || DEFAULTS.circleBin;
   const circleTimeoutMs = readNumber(env, "CIRCLE_TIMEOUT_MS", DEFAULTS.circleTimeoutMs, 1000);
 
+  const tasksPath =
+    flags.tasks !== undefined
+      ? resolve(flags.tasks)
+      : resolve(packageDir, network.network === "mainnet" ? MAINNET_EXAMPLE_TASKS : DEFAULTS.tasksFile);
+  if (network.network === "mainnet" && mode === "live" && tasksPath === resolve(packageDir, MAINNET_EXAMPLE_TASKS)) {
+    throw new ConfigError(
+      `live mode on mainnet refuses the shipped ${MAINNET_EXAMPLE_TASKS}: its recipient is not yours. Copy it, put a recipient you control and pass it with --tasks. Nothing was read or spawned.`,
+    );
+  }
+
   return {
     command: flags.command,
     mode,
-    tasksPath: flags.tasks !== undefined ? resolve(flags.tasks) : resolve(packageDir, DEFAULTS.tasksFile),
+    network,
+    tasksPath,
     only: flags.only,
     interactive: flags.interactive || readSwitch(env, "AGENT_GATE_INTERACTIVE"),
     simulate,
@@ -433,9 +506,10 @@ export function resolveConfig(flags: Flags, env: NodeJS.ProcessEnv, packageDir: 
     circleBin,
     circleTimeoutMs,
     caps: { maxUsdcPerTransfer, maxUsdcPerRun },
+    maxUsdcPerDay: readOptionalNumber(env, "MAX_USDC_PER_DAY", network.maxUsdcPerDay, 0.000001),
     timeoutMs: readNumber(env, "KYRO_TIMEOUT_MS", DEFAULTS.timeoutMs, 1),
     minIntervalMs: readNumber(env, "KYRO_MIN_INTERVAL_MS", DEFAULTS.minIntervalMs, 0),
-    auditLogPath: resolve(packageDir, env.AGENT_GATE_AUDIT_LOG?.trim() || DEFAULTS.auditFile),
+    auditLogPath: resolve(packageDir, env.AGENT_GATE_AUDIT_LOG?.trim() || network.auditFile),
     payeeWindowHours: resolvePayeeWindowHours(flags, env),
     autoCap: flags.autoCap === true || readSwitch(env, "AGENT_GATE_AUTO_CAP"),
     report: resolveReport(flags, env, simulate),

@@ -30,6 +30,8 @@ export interface ResumeDeps {
   circleBin: string;
   circleTimeoutMs?: number;
   auditPath: string;
+  /** Circle chain identifier the attempts were paid on. Defaults to CHAIN (ARC-TESTNET). */
+  chain?: string;
 }
 
 export interface ResumeRun {
@@ -41,11 +43,12 @@ export interface ResumeRun {
 
 export async function runResume(deps: ResumeDeps): Promise<ResumeRun> {
   const attempts = await deps.audit.unresolvedLiveAttempts();
+  const chain = deps.chain ?? CHAIN;
 
   renderResumeHeader(deps.out, {
     agentWallet: deps.agentWallet,
     auditPath: deps.auditPath,
-    chain: CHAIN,
+    chain,
     circleBin: deps.circleBin,
     unresolved: attempts.length,
   });
@@ -64,8 +67,8 @@ export async function runResume(deps: ResumeDeps): Promise<ResumeRun> {
   const run: ResumeRun = { checked: attempts.length, confirmed: 0, failed: 0, stillUnknown: 0 };
 
   for (const attempt of attempts) {
-    const result = interpretReconcileOutput(attempt, deps.agentWallet, outcome);
-    renderResumeAttempt(deps.out, attempt, result);
+    const result = interpretReconcileOutput(attempt, deps.agentWallet, outcome, chain);
+    renderResumeAttempt(deps.out, attempt, result, chain);
 
     if (result.outcome === "confirmed") run.confirmed += 1;
     else if (result.outcome === "failed") run.failed += 1;

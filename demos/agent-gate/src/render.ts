@@ -17,7 +17,9 @@ import type {
   ReceiptOutcome,
   SimulationKind,
 } from "./types";
-import { ARCSCAN_BASE_URL, buildReconcileArgv, formatCommand } from "./circle";
+import { buildReconcileArgv, formatCommand } from "./circle";
+import { explorerBaseUrl } from "./network";
+import { CHAIN } from "./types";
 import { REGISTRY_NETWORK_INFO } from "./erc8004";
 import type { AgentCheck, RegistryNetwork } from "./erc8004";
 import { DUPLICATE_WINDOW_MS } from "./policy";
@@ -44,7 +46,11 @@ export interface HeaderInfo {
   tasksPath: string;
   invoiceCount: number;
   chain: string;
+  /** Network label, such as Arc Mainnet. Absent leaves the chain row as it was. */
+  network?: string;
   caps: Caps;
+  /** Daily cap and what live runs already sent in the last 24 h. Absent when there is no daily cap. */
+  daily?: { capUsdc: number; paidUsdc: number };
   baseUrl: string;
   timeoutMs: number;
   minIntervalMs: number;
@@ -65,8 +71,18 @@ export interface HeaderInfo {
 export function renderHeader(out: Out, info: HeaderInfo): void {
   out(`Kyro agent gate (${info.mode})`);
   out(row("tasks", `${info.tasksPath} (${info.invoiceCount} invoice${info.invoiceCount === 1 ? "" : "s"})`));
-  out(row("chain", info.chain));
+  if (info.network === undefined) {
+    out(row("chain", info.chain));
+  } else if (info.chain === "ARC") {
+    const real = info.mode === "live" ? ", REAL USDC: every proceed pays" : ", dry-run: nothing is paid";
+    out(row("chain", `${info.chain} (${info.network}${real})`));
+  } else {
+    out(row("chain", `${info.chain} (${info.network})`));
+  }
   out(row("caps", `${usdc(info.caps.maxUsdcPerTransfer)} per transfer, ${usdc(info.caps.maxUsdcPerRun)} per run`));
+  if (info.daily !== undefined) {
+    out(cont(`daily cap ${usdc(info.daily.capUsdc)} across all payees in 24 h, ${usdc(info.daily.paidUsdc)} already sent live`));
+  }
   out(row("payer", info.agentWallet ?? "not set (AGENT_WALLET_ADDRESS); the printed command carries a placeholder"));
   if (info.guard !== undefined) {
     const autoCap = `${info.guard.autoCap ? ", auto-cap on" : ""}${info.guard.report === true ? ", Console reporting on" : ""}`;
@@ -291,6 +307,8 @@ export interface ExecutionContext {
   invoiceId: string;
   /** When the intent line was written; reconcile matches transactions created after it. */
   intentAt: string;
+  /** Circle chain identifier of the payment. Defaults to CHAIN (ARC-TESTNET). */
+  chain?: string;
 }
 
 export function renderExecution(out: Out, bin: string, execution: ExecutionResult, context?: ExecutionContext): void {
@@ -299,7 +317,8 @@ export function renderExecution(out: Out, bin: string, execution: ExecutionResul
     return;
   }
   if (execution.state === "submitted") {
-    out(row("tx", `${execution.txHash} (${execution.chainState}), ${ARCSCAN_BASE_URL}/tx/${execution.txHash}`));
+    const explorer = explorerBaseUrl(context?.chain);
+    out(row("tx", `${execution.txHash} (${execution.chainState}), ${explorer}/tx/${execution.txHash}`));
     out(
       cont(
         `circle transaction id ${execution.transactionId ?? "not reported"}, idempotency key ${execution.idempotencyKey ?? "none"}`,
@@ -319,10 +338,11 @@ export function renderExecution(out: Out, bin: string, execution: ExecutionResul
   if (context?.agentWallet !== undefined) {
     const to = execution.argv[2] ?? "the recipient";
     const amount = execution.argv[4] ?? "the amount";
-    out(cont(formatCommand(bin, buildReconcileArgv(context.agentWallet))));
+    const chain = context.chain ?? CHAIN;
+    out(cont(formatCommand(bin, buildReconcileArgv(context.agentWallet, chain))));
     out(
       cont(
-        `match destinationAddress ${to}, amounts ["${amount}"] and createDate after ${context.intentAt}, then ${ARCSCAN_BASE_URL}/address/${context.agentWallet.toLowerCase()}`,
+        `match destinationAddress ${to}, amounts ["${amount}"] and createDate after ${context.intentAt}, then ${explorerBaseUrl(chain)}/address/${context.agentWallet.toLowerCase()}`,
       ),
     );
   }
@@ -427,13 +447,18 @@ export function renderResumeSpawn(out: Out, bin: string, argv: string[], timeout
   out(cont(`listing the agent wallet's outbound transfers${budget}; this moves nothing`));
 }
 
-export function renderResumeAttempt(out: Out, attempt: UnresolvedAttempt, result: ReconcileOutcome): void {
+export function renderResumeAttempt(
+  out: Out,
+  attempt: UnresolvedAttempt,
+  result: ReconcileOutcome,
+  chain: string = CHAIN,
+): void {
   out("");
   out(row("attempt", `${attempt.invoiceId} ${usdc(attempt.amountUsdc)} to ${attempt.to}`));
   out(cont(`idempotency key ${attempt.idempotencyKey}, intent written ${attempt.intentAt}`));
   if (result.outcome === "confirmed") {
     out(row("confirmed", result.detail));
-    if (result.txHash !== null) out(cont(`${ARCSCAN_BASE_URL}/tx/${result.txHash}`));
+    if (result.txHash !== null) out(cont(`${explorerBaseUrl(chain)}/tx/${result.txHash}`));
     out(cont("the payment went through; do not send it again"));
     return;
   }

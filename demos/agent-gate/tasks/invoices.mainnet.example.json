@@ -1,0 +1,16 @@
+{
+  "chain": "ARC",
+  "notes": [
+    "Arc Mainnet. Amounts are real USDC. Dry-run (the default) prints the Circle CLI command for a proceed and submits nothing.",
+    "A live mainnet run refuses this file as shipped, because the recipient below is not yours. Copy it, put a wallet you control in \"to\" and pass the copy with --tasks.",
+    "inv-m001: one small payment, inside the mainnet default caps (1 USDC per transfer, 2 USDC per run). Kyro's verdict for the recipient decides whether the policy proceeds or holds."
+  ],
+  "invoices": [
+    {
+      "id": "inv-m001",
+      "to": "0xbb30481982786ea53fe1856e0745eec814d83252",
+      "amountUsdc": 0.1,
+      "memo": "first mainnet transfer through the gate"
+    }
+  ]
+}
