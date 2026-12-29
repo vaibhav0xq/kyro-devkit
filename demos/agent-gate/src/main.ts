@@ -1,7 +1,8 @@
 /**
  * Kyro agent gate, CLI entry.
  *
- * A scripted planner proposes USDC payments on Arc Testnet. Every proposal
+ * A scripted planner proposes USDC payments on Arc Testnet, or on Arc
+ * Mainnet with --network mainnet (live there also needs --confirm-mainnet). Every proposal
  * passes through the gate: an anonymous Kyro decision read, the operator
  * policy, a decision receipt when receipts are on, an audit line, then the
  * executor. Dry-run, the default, prints the exact Circle CLI command and
@@ -38,7 +39,7 @@ import { TaskFileError, loadTaskList, plan } from "./planners/scripted";
 import { renderHeader, renderReport, renderSummary } from "./render";
 import { reportOutcomes } from "./report";
 import { runResume } from "./resume";
-import { CHAIN } from "./types";
+import { DAILY_CAP_WINDOW_MS, capsForToday } from "./network";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -98,7 +99,11 @@ async function resume(config: ReturnType<typeof resolveConfig>): Promise<number>
   }
   const result = await runResume({
     audit: createAuditLog(config.auditLogPath),
-    reconciler: createCircleCliReconciler({ bin: config.circleBin, timeoutMs: config.circleTimeoutMs }),
+    reconciler: createCircleCliReconciler({
+      bin: config.circleBin,
+      timeoutMs: config.circleTimeoutMs,
+      chain: config.network.chain,
+    }),
     out,
     now: () => new Date(),
     runId: newRunId(),
@@ -106,6 +111,7 @@ async function resume(config: ReturnType<typeof resolveConfig>): Promise<number>
     circleBin: config.circleBin,
     circleTimeoutMs: config.circleTimeoutMs,
     auditPath: displayPath(config.auditLogPath),
+    chain: config.network.chain,
   });
   return result.stillUnknown > 0 ? 4 : 0;
 }
@@ -123,12 +129,26 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
     }
   }
 
+  // The daily cap reads live payments from this log (the live lock is held
+  // in live mode) and shrinks this run's budget to what is left of the day.
+  const audit = createAuditLog(config.auditLogPath);
+  const paidTodayUsdc =
+    config.maxUsdcPerDay === undefined ? 0 : await audit.livePaidTotal(new Date(), DAILY_CAP_WINDOW_MS);
+  const caps = capsForToday(config.caps, config.maxUsdcPerDay, paidTodayUsdc);
+  if (caps === undefined) {
+    throw new ConfigError(
+      `the daily cap of ${config.maxUsdcPerDay} USDC is used up: live runs sent ${paidTodayUsdc} USDC in the last 24 h (${displayPath(config.auditLogPath)}). Nothing was read or spawned.`,
+    );
+  }
+
   renderHeader(out, {
     mode: config.mode,
     tasksPath: displayPath(config.tasksPath),
     invoiceCount: proposals.length,
-    chain: CHAIN,
-    caps: config.caps,
+    chain: config.network.chain,
+    network: config.network.label,
+    caps,
+    ...(config.maxUsdcPerDay !== undefined ? { daily: { capUsdc: config.maxUsdcPerDay, paidUsdc: paidTodayUsdc } } : {}),
     baseUrl: KYRO_BASE_URL,
     timeoutMs: config.timeoutMs,
     minIntervalMs: config.minIntervalMs,
@@ -155,7 +175,6 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
     minIntervalMs: config.minIntervalMs,
     ...(config.simulate !== undefined ? { simulate: config.simulate } : {}),
   });
-  const audit = createAuditLog(config.auditLogPath);
   const executor =
     config.mode === "live"
       ? createCircleCliExecutor({ bin: config.circleBin, timeoutMs: config.circleTimeoutMs })
@@ -170,7 +189,7 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
       out,
       ...(prompt !== undefined ? { prompt } : {}),
       now: () => new Date(),
-      caps: config.caps,
+      caps,
       mode: config.mode,
       receipts: config.receipts,
       runId,
@@ -179,6 +198,7 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
       ...(config.agentWallet !== undefined ? { agentWallet: config.agentWallet } : {}),
       payeeWindowMs: Math.round(config.payeeWindowHours * 3_600_000),
       autoCap: config.autoCap,
+      chain: config.network.chain,
       ...(config.erc8004 !== undefined
         ? {
             agentRegistry: createAgentRegistry({
@@ -202,7 +222,7 @@ async function run(config: ReturnType<typeof resolveConfig>): Promise<number> {
     simulated: kyro.simulated,
     receipts: { on: config.receipts, confirmed: kyro.receiptsConfirmed, deduped: kyro.receiptsDeduped },
     approvedUsdc: run.approvedUsdc,
-    caps: config.caps,
+    caps,
     mode: config.mode,
     auditPath: displayPath(config.auditLogPath),
   });

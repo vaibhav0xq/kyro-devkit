@@ -237,6 +237,12 @@ read holds the payment and a receipt that cannot be minted refuses it. The
 demo README covers Windows, preflight, caps, receipts, the audit log and
 exit codes.
 
+`--network mainnet` runs the same gate on Arc Mainnet (Circle chain `ARC`).
+Live there also needs `--confirm-mainnet` typed on the command line, uses a
+separate audit log, starts from smaller caps (1 USDC per transfer, 2 per run)
+and adds a daily cap across all payees (5 USDC per rolling 24 hours by
+default). Dry-run on mainnet pays nothing, as on testnet.
+
 The agent guard applies Kyro's advisory limit to everything sent to one payee
 in a rolling window (24 hours by default), so an agent cannot split one large
 payment into many small ones. It allows, caps or holds each payment and can

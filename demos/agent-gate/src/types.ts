@@ -1,6 +1,9 @@
 import type { KyroDecision, KyroRateLimitInfo } from "@kyrodev/sdk";
 
-/** The only chain this demo knows. Circle Agent Wallets reach Arc on testnet today. */
+/**
+ * The default payment chain. --network mainnet switches a run to ARC (see
+ * network.ts); every function that takes a chain falls back to this one.
+ */
 export const CHAIN = "ARC-TESTNET";
 
 /** Kyro use case sent with every decision read. */
@@ -164,6 +167,8 @@ export interface PolicyInput {
   agentWallet?: string;
   /** Recipients the task list allows. Planners that let a model pick recipients must pass this. */
   allowedRecipients?: ReadonlySet<string>;
+  /** The one chain this run pays on. Defaults to CHAIN (ARC-TESTNET). */
+  chain?: string;
   /**
    * The payee guard: what this payee already received inside the rolling
    * window. When set, the advisory limit is applied to everything sent to the
@@ -209,6 +214,8 @@ export interface TransferRequest {
    * requests carry none and the printed command stays as it was.
    */
   idempotencyKey?: string;
+  /** Circle CLI chain identifier. Defaults to CHAIN (ARC-TESTNET). */
+  chain?: string;
 }
 
 /**

@@ -81,15 +81,18 @@ function formatUsdc(value: number): string {
  */
 export function prescreen(
   proposal: Proposal,
-  context: { agentWallet?: string; allowedRecipients?: ReadonlySet<string> },
+  context: { agentWallet?: string; allowedRecipients?: ReadonlySet<string>; chain?: string },
 ): Condition[] {
   const conditions: Condition[] = [];
 
-  if (proposal.chain !== CHAIN) {
+  // The run's network decides the one chain it pays on. A testnet task file
+  // (or one that names no chain) is refused on mainnet, and the other way round.
+  const chain = context.chain ?? CHAIN;
+  if (proposal.chain !== chain) {
     conditions.push({
       code: "CHAIN_NOT_ALLOWED",
       action: "refuse",
-      message: `chain ${JSON.stringify(proposal.chain)} is not ${CHAIN}, the only chain this demo pays on`,
+      message: `chain ${JSON.stringify(proposal.chain)} is not ${chain}, the only chain this run pays on`,
     });
   }
 
@@ -198,6 +201,7 @@ export function decide(input: PolicyInput): PolicyDecision {
   const conditions = prescreen(proposal, {
     ...(input.agentWallet !== undefined ? { agentWallet: input.agentWallet } : {}),
     ...(input.allowedRecipients !== undefined ? { allowedRecipients: input.allowedRecipients } : {}),
+    ...(input.chain !== undefined ? { chain: input.chain } : {}),
   });
 
   if (conditions.length > 0) {

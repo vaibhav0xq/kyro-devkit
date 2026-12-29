@@ -1,7 +1,8 @@
 # Agent gate
 
 An agent that pays USDC invoices on Arc Testnet through the Circle CLI, with
-Kyro in the approval path. Every payment the planner proposes passes through
+Kyro in the approval path. `--network mainnet` points the same gate at Arc
+Mainnet, with extra guards, see [Mainnet](#mainnet). Every payment the planner proposes passes through
 one gate before anything is submitted:
 
 ```
@@ -73,7 +74,7 @@ without overriding variables that are already set.
 
 Live mode is the same gate with a real executor. Nothing about the read, the
 policy or the audit changes; what changes is that a proceed becomes one
-`circle wallet transfer` on ARC-TESTNET, paid from an agent wallet the
+`circle wallet transfer` on ARC-TESTNET (ARC with `--network mainnet`), paid from an agent wallet the
 operator controls. Kyro is not in the payment: it answered a read, the
 operator policy decided and the Circle CLI moved the USDC.
 
@@ -266,8 +267,83 @@ log, finds nothing open, spawns no process and writes no line.
 
 `MAX_USDC_PER_TRANSFER` (default 5) and `MAX_USDC_PER_RUN` (default 10) apply
 in both modes and are enforced by the policy before the executor. Circle
-spending policies are mainnet only, so these caps are the only limits between
-the planner and the wallet. Keep them small on testnet too.
+spending policies are mainnet only, so on testnet these caps are the only
+limits between the planner and the wallet. Keep them small on testnet too.
+Mainnet has smaller defaults and a daily cap, see [Mainnet](#mainnet).
+
+## Mainnet
+
+`--network mainnet` (or `AGENT_GATE_NETWORK=mainnet`) runs the gate on Arc
+Mainnet: Circle chain `ARC`, chain id 5042, USDC as the native gas token,
+explorer `https://explorer.arc.io`. Testnet stays the default. Nothing else
+about the read, the policy, receipts, the payee guard or the audit changes;
+what changes is the chain on the command and the guards around it.
+
+```bash
+pnpm agent-gate -- --network mainnet                       # dry-run, pays nothing
+pnpm agent-gate -- --network mainnet --simulate timeout    # fail closed, no network call
+```
+
+Guards that only apply on mainnet:
+
+- **Typed confirmation.** `--mode live` on mainnet also needs
+  `--confirm-mainnet` on the command line. It is a flag only: the environment
+  and `.env` cannot set it, so `AGENT_GATE_NETWORK=mainnet` left in a `.env`
+  file never turns a live run into a mainnet payment. Without it the run
+  exits 1 before the first read.
+- **Chain match.** The run pays on exactly one chain. A task file whose
+  `chain` is not `ARC`, or that names no chain, is refused at the pre-screen
+  with `CHAIN_NOT_ALLOWED` on mainnet, and an `ARC` file is refused on
+  testnet. The executor puts no chain on a command line other than
+  `ARC-TESTNET` or `ARC`, and a success counts only when the CLI reports the
+  run's chain.
+- **Your own recipient.** [`tasks/invoices.mainnet.example.json`](./tasks/invoices.mainnet.example.json)
+  is the dry-run default on mainnet. Its recipient is not yours, so a live
+  mainnet run refuses that file: copy it, put a wallet you control in `to`
+  and pass the copy with `--tasks`.
+- **Smaller caps.** Unset, `MAX_USDC_PER_TRANSFER` is 1 and
+  `MAX_USDC_PER_RUN` is 2 on mainnet. Setting them raises or lowers them on
+  purpose.
+- **Daily cap.** `MAX_USDC_PER_DAY` (default 5 on mainnet, off on testnet)
+  limits live USDC across all payees in a rolling 24 hours. It is read from
+  the audit log before the run, counted the way the payee guard counts (each
+  idempotency key once, failed attempts dropped, unknown ones kept) and
+  shrinks this run's budget to what is left. When nothing is left the run
+  exits 1 before the first read.
+- **Separate audit log.** The default log is `agent-gate.mainnet.audit.log`,
+  so testnet history never counts toward mainnet guards and `resume` never
+  chases a testnet attempt on the mainnet listing. Keep the two apart if you
+  set `AGENT_GATE_AUDIT_LOG` yourself.
+
+Receipts are on in live mode on mainnet as on testnet.
+
+### Mainnet requirements
+
+- A Circle CLI **mainnet** agent session: `circle wallet login <email> --type agent`
+  (no `--testnet`). Testnet and mainnet sessions are separate.
+- A mainnet agent wallet: `circle wallet list --chain ARC --type agent`, or
+  `circle wallet create --type agent` if none is listed. Agent wallets cannot
+  be deleted and an account holds at most five.
+- USDC on Arc Mainnet in that wallet, enough for the payment plus gas (gas is
+  paid in USDC). `circle wallet fund --address <addr> --chain ARC --amount <n> --method crypto|fiat`
+  or a transfer from another wallet.
+- A Circle spending policy on the wallet as a second layer. Circle enforces it
+  on mainnet whatever the agent does, for example
+  `circle wallet limit set --address <addr> --chain ARC --per-tx 1 --daily 5`
+  (it asks for an emailed code; `circle wallet limit --address <addr>` shows
+  the current rules).
+
+### First mainnet transfer
+
+```bash
+circle wallet balance --address <AGENT_WALLET_ADDRESS> --chain ARC --output json
+cp tasks/invoices.mainnet.example.json tasks/first-mainnet.json   # then put your own recipient in "to"
+pnpm agent-gate -- --network mainnet --tasks tasks/first-mainnet.json              # dry-run first
+AGENT_WALLET_ADDRESS=0x... pnpm agent-gate -- --network mainnet --mode live --confirm-mainnet --tasks tasks/first-mainnet.json
+```
+
+After an unknown, settle it on the same network:
+`AGENT_WALLET_ADDRESS=0x... pnpm agent-gate -- resume --network mainnet`.
 
 ## What the policy does
 
@@ -276,7 +352,8 @@ word on purpose.
 
 Refused before any read, so never sent to Kyro:
 
-- the task file names a chain other than `ARC-TESTNET`
+- the task file names a chain other than the run's (`ARC-TESTNET`, or `ARC`
+  with `--network mainnet`)
 - the recipient is not a 0x-prefixed 40-hex address
 - the recipient is the agent wallet itself
 - the recipient is not on the task list (for planners that pick recipients)
@@ -376,8 +453,8 @@ Optional and off by default. `--erc8004 testnet` or `--erc8004 mainnet` (or
 `AGENT_GATE_ERC8004`) reads the ERC-8004 identity and reputation registries
 on Arc for each payee that got a usable Kyro answer. It is read only: plain
 `eth_call` requests, no keys, no signing and no transactions. The network
-named here is only where the registries are read; payments stay on
-ARC-TESTNET.
+named here is only where the registries are read; payments go on the chain
+`--network` picks, so a mainnet run usually wants `--erc8004 mainnet` too.
 
 | Network | Chain id | Identity registry | Reputation registry |
 | --- | --- | --- | --- |
@@ -504,6 +581,7 @@ prior attempt whose key a later run reuses.
 ```
 src/main.ts              entry: flags, env, wiring, exit codes
 src/config.ts            flags, environment, .env loader
+src/network.ts           testnet and mainnet: chain, explorer, default caps, audit log, daily cap
 src/planners/scripted.ts task file loader and validation
 src/kyro.ts              decision read and receipt creation through @kyrodev/sdk, throttle, failure mapping, simulations
 src/policy.ts            pre-screen, decision, capped alternative (pure)

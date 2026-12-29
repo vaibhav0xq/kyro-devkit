@@ -82,6 +82,8 @@ export interface GateDeps {
   circleTimeoutMs?: number;
   agentWallet?: string;
   allowedRecipients?: ReadonlySet<string>;
+  /** Circle chain identifier this run pays on, ARC-TESTNET or ARC. Defaults to ARC-TESTNET. */
+  chain?: string;
   /** Idempotency key source, injected by tests. Defaults to a random UUID v4. */
   newIdempotencyKey?: () => string;
   /** Payee guard window in milliseconds. Undefined or 0 turns the guard off. */
@@ -239,6 +241,7 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
       const screenContext = {
         ...(deps.agentWallet !== undefined ? { agentWallet: deps.agentWallet } : {}),
         ...(deps.allowedRecipients !== undefined ? { allowedRecipients: deps.allowedRecipients } : {}),
+        ...(deps.chain !== undefined ? { chain: deps.chain } : {}),
       };
 
       let assessment: Assessment | undefined;
@@ -421,6 +424,7 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
             amountUsdc: approvedAmountUsdc,
             from: deps.agentWallet ?? FROM_PLACEHOLDER,
             ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+            ...(deps.chain !== undefined ? { chain: deps.chain } : {}),
           },
           {
             onSpawn: (argv) => renderSpawn(deps.out, deps.circleBin, argv, deps.circleTimeoutMs),
@@ -431,6 +435,7 @@ export async function runGate(deps: GateDeps, proposals: Proposal[]): Promise<Ga
           agentWallet: deps.agentWallet,
           invoiceId: proposal.invoiceId,
           intentAt: keyIntentAt,
+          ...(deps.chain !== undefined ? { chain: deps.chain } : {}),
         });
         await deps.audit.append({
           type: "result",

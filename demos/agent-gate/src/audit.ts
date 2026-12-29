@@ -170,6 +170,11 @@ export interface AuditLog {
    * Dry-run entries never count, nothing moved.
    */
   livePaidTo(to: string, now: Date, windowMs: number): Promise<number>;
+  /**
+   * USDC sent to every payee by live runs inside the window ending at now,
+   * counted exactly as livePaidTo counts one payee. Feeds the daily cap.
+   */
+  livePaidTotal(now: Date, windowMs: number): Promise<number>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -291,6 +296,41 @@ export async function releaseLockQuietly(lock: LiveLock, warn: (line: string) =>
   }
 }
 
+/**
+ * Live USDC inside the window ending at now, to one payee or (with no payee)
+ * to all of them. Each attempt counts once: a live proceed intent, keyed by
+ * idempotency key, dropped only when a result or resolution says it failed.
+ */
+function livePaid(entries: AuditEntry[], now: Date, windowMs: number, to: string | undefined): number {
+  const floor = now.getTime() - windowMs;
+  const byKey = new Map<string, number>();
+  const failed = new Set<string>();
+  let unkeyedMicro = 0;
+  for (const entry of entries) {
+    if (entry.mode !== "live" || (to !== undefined && !sameAddress(entry.to, to))) continue;
+    if (entry.type === "intent") {
+      if (entry.action !== "proceed" || typeof entry.approvedUsdc !== "number") continue;
+      const at = Date.parse(entry.at);
+      if (!Number.isFinite(at) || at < floor || at > now.getTime()) continue;
+      const micro = Math.round(entry.approvedUsdc * 1_000_000);
+      if (typeof entry.idempotencyKey === "string" && entry.idempotencyKey !== "") {
+        if (!byKey.has(entry.idempotencyKey)) byKey.set(entry.idempotencyKey, micro);
+      } else {
+        unkeyedMicro += micro;
+      }
+      continue;
+    }
+    if (typeof entry.idempotencyKey !== "string" || entry.idempotencyKey === "") continue;
+    if (entry.type === "result" && entry.state === "failed") failed.add(entry.idempotencyKey);
+    if (entry.type === "resolution" && entry.outcome === "failed") failed.add(entry.idempotencyKey);
+  }
+  let totalMicro = unkeyedMicro;
+  for (const [key, micro] of byKey) {
+    if (!failed.has(key)) totalMicro += micro;
+  }
+  return totalMicro / 1_000_000;
+}
+
 export function createAuditLog(path: string): AuditLog {
   let ready: Promise<void> | undefined;
   const ensureDir = (): Promise<void> => {
@@ -382,34 +422,10 @@ export function createAuditLog(path: string): AuditLog {
       return [...open.entries()].filter(([key]) => !settled.has(key)).map(([, attempt]) => attempt);
     },
     async livePaidTo(to, now, windowMs) {
-      const floor = now.getTime() - windowMs;
-      const entries = await readEntries(path);
-      const byKey = new Map<string, number>();
-      const failed = new Set<string>();
-      let unkeyedMicro = 0;
-      for (const entry of entries) {
-        if (entry.mode !== "live" || !sameAddress(entry.to, to)) continue;
-        if (entry.type === "intent") {
-          if (entry.action !== "proceed" || typeof entry.approvedUsdc !== "number") continue;
-          const at = Date.parse(entry.at);
-          if (!Number.isFinite(at) || at < floor || at > now.getTime()) continue;
-          const micro = Math.round(entry.approvedUsdc * 1_000_000);
-          if (typeof entry.idempotencyKey === "string" && entry.idempotencyKey !== "") {
-            if (!byKey.has(entry.idempotencyKey)) byKey.set(entry.idempotencyKey, micro);
-          } else {
-            unkeyedMicro += micro;
-          }
-          continue;
-        }
-        if (typeof entry.idempotencyKey !== "string" || entry.idempotencyKey === "") continue;
-        if (entry.type === "result" && entry.state === "failed") failed.add(entry.idempotencyKey);
-        if (entry.type === "resolution" && entry.outcome === "failed") failed.add(entry.idempotencyKey);
-      }
-      let totalMicro = unkeyedMicro;
-      for (const [key, micro] of byKey) {
-        if (!failed.has(key)) totalMicro += micro;
-      }
-      return totalMicro / 1_000_000;
+      return livePaid(await readEntries(path), now, windowMs, to);
+    },
+    async livePaidTotal(now, windowMs) {
+      return livePaid(await readEntries(path), now, windowMs, undefined);
     },
     async confirmedLivePayments() {
       const entries = await readEntries(path);

@@ -28,11 +28,19 @@ import { spawn } from "node:child_process";
 import type { ExecutionResult, Executor, TransferHooks, TransferRequest } from "./types";
 import { CHAIN } from "./types";
 import { isAddress, isValidUsdcAmount, normaliseAddress } from "./policy";
+import { PAYMENT_NETWORK_INFO } from "./network";
 
 /** Stands in for the paying wallet in dry-run when AGENT_WALLET_ADDRESS is not set. */
 export const FROM_PLACEHOLDER = "<AGENT_WALLET_ADDRESS>";
 
-export const ARCSCAN_BASE_URL = "https://testnet.arcscan.app";
+/** The two Circle chain identifiers the executor will ever put on a command line. */
+const PAYMENT_CHAINS: ReadonlySet<string> = new Set([
+  PAYMENT_NETWORK_INFO.testnet.chain,
+  PAYMENT_NETWORK_INFO.mainnet.chain,
+]);
+
+/** Testnet explorer. Use explorerBaseUrl(chain) from network.ts for a link on either network. */
+export const ARCSCAN_BASE_URL = PAYMENT_NETWORK_INFO.testnet.explorerBaseUrl;
 
 /** Terminal states the CLI reports on a 0 exit for a transfer that went through. */
 export const SUCCESS_STATES: ReadonlySet<string> = new Set(["CONFIRMED", "COMPLETE"]);
@@ -69,6 +77,10 @@ export function buildTransferArgv(request: TransferRequest): string[] {
   if (request.from !== FROM_PLACEHOLDER && !isAddress(request.from)) {
     throw new TypeError(`paying wallet ${JSON.stringify(request.from)} is not a 0x-prefixed 40-hex address`);
   }
+  const chain = request.chain ?? CHAIN;
+  if (!PAYMENT_CHAINS.has(chain)) {
+    throw new TypeError(`chain ${JSON.stringify(chain)} is not ARC-TESTNET or ARC`);
+  }
   const from = request.from === FROM_PLACEHOLDER ? request.from : normaliseAddress(request.from);
   const argv = [
     "wallet",
@@ -79,7 +91,7 @@ export function buildTransferArgv(request: TransferRequest): string[] {
     "--address",
     from,
     "--chain",
-    CHAIN,
+    chain,
   ];
   if (request.idempotencyKey !== undefined) argv.push("--idempotency-key", request.idempotencyKey);
   argv.push("--output", "json");
@@ -91,14 +103,14 @@ export function buildTransferArgv(request: TransferRequest): string[] {
  * of a reconcile after an unknown result. Returns `{ "data": { "transactions":
  * [ ... ] } }` with the same per-transaction fields as a transfer answer.
  */
-export function buildReconcileArgv(agentWallet: string): string[] {
+export function buildReconcileArgv(agentWallet: string, chain: string = CHAIN): string[] {
   return [
     "transaction",
     "list",
     "--address",
     normaliseAddress(agentWallet),
     "--chain",
-    CHAIN,
+    chain,
     "--operation",
     "transfer",
     "--tx-type",
@@ -121,7 +133,7 @@ const CMD_UNSAFE_IN_PATH = /["%!^&|<>\r\n\0]/;
 
 /**
  * Every argument the gate builds (subcommands, flags, addresses, a decimal
- * amount, ARC-TESTNET, a UUID, json) is drawn from this set. Anything else
+ * amount, ARC-TESTNET or ARC, a UUID, json) is drawn from this set. Anything else
  * never reaches cmd.exe, so nothing on that line is ever interpreted.
  */
 const CMD_SAFE_ARGUMENT = /^[A-Za-z0-9._-]+$/;
@@ -239,8 +251,9 @@ function successMismatch(request: TransferRequest, data: Record<string, unknown>
   // The CLI always prints the chain from the transaction record; a missing
   // one is as unverified as a wrong one.
   const blockchain = data.blockchain;
-  if (blockchain !== CHAIN) {
-    return `data.blockchain ${JSON.stringify(blockchain ?? null)} is not ${CHAIN}`;
+  const chain = request.chain ?? CHAIN;
+  if (blockchain !== chain) {
+    return `data.blockchain ${JSON.stringify(blockchain ?? null)} is not ${chain}`;
   }
   return undefined;
 }
@@ -493,13 +506,13 @@ export interface Reconciler {
   list(agentWallet: string, hooks?: TransferHooks): Promise<{ argv: string[]; outcome: CliOutcome }>;
 }
 
-export function createCircleCliReconciler(options: CircleCliExecutorOptions): Reconciler {
+export function createCircleCliReconciler(options: CircleCliExecutorOptions & { chain?: string }): Reconciler {
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
     throw new RangeError(`CIRCLE_TIMEOUT_MS must be a positive number of milliseconds, got ${String(options.timeoutMs)}`);
   }
   return {
     async list(agentWallet: string, hooks?: TransferHooks) {
-      const argv = buildReconcileArgv(agentWallet);
+      const argv = buildReconcileArgv(agentWallet, options.chain ?? CHAIN);
       hooks?.onSpawn?.(argv);
       return { argv, outcome: await runCli(options, argv) };
     },
